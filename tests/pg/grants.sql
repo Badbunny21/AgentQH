@@ -10,6 +10,9 @@ grant execute on all functions in schema public to anon, authenticated, service_
 revoke all on function public.claim_pending_commands(uuid, integer, timestamptz) from public, anon, authenticated;
 grant execute on function public.claim_pending_commands(uuid, integer, timestamptz) to service_role;
 
+revoke all on function public.agent_belongs_to_org(uuid, uuid) from public, anon;
+grant execute on function public.agent_belongs_to_org(uuid, uuid) to authenticated, service_role;
+
 revoke all on table public.early_access_requests from public, anon, authenticated;
 revoke all on function public.request_early_access(text, text, text) from public;
 grant execute on function public.request_early_access(text, text, text) to anon, authenticated;
