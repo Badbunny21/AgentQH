@@ -58,7 +58,8 @@ export interface WorkReceipt {
   assignment: { id: string; text: string; status: string; requestedAt: string | null };
   requester: { userId: string; displayName: { available: false } };
   agent: { id: string; name: string | null };
-  runtime: { available: boolean; id: string | null };
+  /** `emulator` is true when the connector reported its built-in development emulator, not an agent runtime. */
+  runtime: { available: boolean; id: string | null; emulator: boolean };
   execution: { assignmentId: string; externalRunId: string | null };
   timing: {
     requestedAt: string | null;
@@ -72,13 +73,27 @@ export interface WorkReceipt {
   usage: UsageRecord;
   cost: CostRecord;
   provenance: {
-    classification: 'runtime_reported';
+    /** Who the result came from, as declared by the authenticated connector. AgentHQ cannot check it. */
+    classification: ReceiptClassification;
     independentlyVerified: false;
     tamperEvident: false;
     note: string;
   };
   humanReview: { status: 'not_requested' | 'pending' };
 }
+
+/** Runtime id the connector reports when no agent runtime is configured. */
+export const EMULATOR_RUNTIME_ID = 'development-emulator';
+
+export type ReceiptClassification = 'runtime_reported' | 'connector_observed' | 'development_emulator';
+
+const EMULATOR_NOTE = 'The connector produced this result with its development emulator. No agent runtime ran this assignment.';
+
+const EVIDENCE_LINE: Record<ReceiptClassification, string> = {
+  runtime_reported: 'Evidence: runtime-reported. Not independently verified. Not tamper-proof.',
+  connector_observed: 'Evidence: connector-observed. Not independently verified. Not tamper-proof.',
+  development_emulator: 'Evidence: development emulator. No agent runtime ran this assignment. Not independently verified. Not tamper-proof.',
+};
 
 const PROVENANCE_NOTE = 'Events were accepted from an authenticated connector or written by AgentHQ. AgentHQ did not observe the runtime directly. This record is not independently verified and it is not tamper-proof.';
 
@@ -335,6 +350,11 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
   const resultText = textOrNull(input.command.result ?? resultReport.message ?? null, 4000);
   const agentName = textOrNull(input.agent.name ?? null, 200);
   const runtime = runtimeFrom(input.reports);
+  const emulator = runtime === EMULATOR_RUNTIME_ID;
+  const resultSource = asSource(resultReport.source);
+  const classification: ReceiptClassification = emulator
+    ? 'development_emulator'
+    : resultSource === 'runtime_reported' ? 'runtime_reported' : 'connector_observed';
   const artifacts = artifactsFrom(input.reports);
   const usage = usageFrom(input.reports);
   const cost = costFrom(input.reports);
@@ -354,7 +374,7 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
     `Assignment text: ${assignmentText}`,
     `Requester: ${input.command.user_id}`,
     `Executing agent: ${agentName ?? 'unavailable'} (${input.agent.id})`,
-    `Runtime: ${runtime ?? 'unavailable'}`,
+    `Runtime: ${runtime ?? 'unavailable'}${emulator ? ' (development emulator, not a live agent)' : ''}`,
     `External run: ${externalRunId ?? 'unavailable'}`,
     `Requested: ${requestedAt ?? 'unavailable'}`,
     `Started: ${startedAt ?? 'unavailable'}`,
@@ -368,7 +388,7 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
       : `Cost: ${cost.availability} ${cost.amount} ${cost.currency}`,
     artifacts.length ? `Artifacts: ${artifacts.map(item => item.name).join(', ')}` : 'Artifacts: unavailable',
     `Events recorded: ${events.length}`,
-    'Evidence: runtime-reported. Not independently verified. Not tamper-proof.',
+    EVIDENCE_LINE[classification],
     `Human review: ${humanReview === 'pending' ? 'pending' : 'not requested'}`,
   ];
   return {
@@ -380,7 +400,7 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
       assignment: { id: input.command.id, text: assignmentText, status: 'done', requestedAt },
       requester: { userId: input.command.user_id, displayName: { available: false } },
       agent: { id: input.agent.id, name: agentName },
-      runtime: { available: Boolean(runtime), id: runtime },
+      runtime: { available: Boolean(runtime), id: runtime, emulator },
       execution: { assignmentId: input.command.id, externalRunId },
       timing: { requestedAt, startedAt, completedAt, recordedAt: input.recordedAt },
       events,
@@ -389,10 +409,10 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
       usage,
       cost,
       provenance: {
-        classification: 'runtime_reported',
+        classification,
         independentlyVerified: false,
         tamperEvident: false,
-        note: PROVENANCE_NOTE,
+        note: emulator ? `${EMULATOR_NOTE} ${PROVENANCE_NOTE}` : PROVENANCE_NOTE,
       },
       humanReview: { status: humanReview },
     },

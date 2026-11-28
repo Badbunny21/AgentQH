@@ -14,6 +14,10 @@ website/tsconfig.tsbuildinfo
 connectors/hermes/.env
 connectors/hermes/.state.json
 
+# Local environment overrides (Next.js reads website/.env.local). Never commit these.
+.env.local
+.env.*.local
+
 # Supabase CLI local state
 supabase/.temp/
 

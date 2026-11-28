@@ -192,11 +192,17 @@ export async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Quote a PostgREST equality value so commas, dots, and operators stay inside one filter. */
+/**
+ * One PostgREST equality filter. The value is percent-encoded, so `&`, `=`, commas
+ * and dots stay inside this filter and cannot start another one.
+ *
+ * Do not wrap the value in double quotes. PostgREST only unquotes values inside
+ * `in.(...)` and logical operators. After `eq.` the quotes are part of the value:
+ * `id=eq."<uuid>"` is HTTP 400 and `api_key_hash=eq."<hash>"` matches nothing.
+ */
 export function eqFilter(column: string, value: string): string {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(column)) throw new Error('invalid_filter_column');
-  const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  return `${column}=eq.${encodeURIComponent(`"${escaped}"`)}`;
+  return `${column}=eq.${encodeURIComponent(value)}`;
 }
 
 export function redactUntrustedText(input: string): string {

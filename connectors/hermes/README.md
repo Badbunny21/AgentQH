@@ -45,6 +45,18 @@ The connector claims each assignment with a lease. A second process with the sam
 
 ## Existing Hostinger gateway
 
+Start with the read-only inspection. On the server, as the user that runs Hermes:
+
+```text
+curl -fsSL https://raw.githubusercontent.com/Badbunny21/AgentQH/feature/agent-hq-v2/connectors/hermes/vps/inspect.sh -o inspect.sh
+less inspect.sh        # read it first
+bash inspect.sh
+```
+
+`connectors/hermes/vps/inspect.sh` changes nothing. It reports how Hermes is installed (host, systemd, Docker), its version, whether the API server is enabled, which address port 8642 is bound to, whether Node is present, and whether the server can reach the AgentHQ staging functions. Keys and tokens are printed as set/empty and a length. It was exercised on macOS against a fake Hermes home and a fake API. Its Linux-only branches (`ss`, `systemctl`, `docker`) have not run on the real server yet.
+
+The staging project `bdznqwdmwvbablnunhap` has the migrations and the five agent functions (28 November 2026). Use `AGENT_HQ_URL=https://bdznqwdmwvbablnunhap.supabase.co/functions/v1` for the first connection.
+
 Hermes stays where it is. Do not install a second copy on a laptop, and do not recreate the running container or process. The connector is a separate Node process on that same machine. It calls `http://127.0.0.1:8642` and makes outbound HTTPS calls to Agent HQ. It does not open a public port, and it does not call Telegram.
 
 Before changing the gateway environment:
@@ -69,7 +81,7 @@ The API server is off unless `API_SERVER_ENABLED=true`. Its default bind is `127
 
 Before any of that, read `GET /v1/capabilities` on the VPS and keep the bearer token on the machine. The connector allows one same-key replay only when `features.runs_idempotency.supported` and `durable` are both true. Hermes v0.23.4 source has that store, with 24-hour retention. An older process, or a store that failed to open, must not be treated as idempotent.
 
-No SSH host for this VPS is configured on this Mac, so none of the steps above have been run against Hostinger.
+No SSH host for this VPS is configured on this Mac, so none of the steps above have been run against Hostinger. As of 28 November 2026 the connector has run against the hosted staging project only in development-emulator mode (`tests/staging/run.sh emulator`).
 
 ## Deployment
 

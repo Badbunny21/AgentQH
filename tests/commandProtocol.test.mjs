@@ -45,9 +45,14 @@ test('progress is clamped', () => {
   assert.equal(P.clampProgress('x'), null);
 });
 
-test('filter values stay inside one quoted equality', () => {
+test('filter values stay inside one equality and are not quoted', () => {
   const f = P.eqFilter('client_key', 'a,b&status=eq.x');
-  assert.equal(decodeURIComponent(f.slice('client_key=eq.'.length)), '"a,b&status=eq.x"');
+  // One query parameter, whatever the value contains.
+  const params = [...new URLSearchParams(f)];
+  assert.deepEqual(params, [['client_key', 'eq.a,b&status=eq.x']]);
+  // Hosted PostgREST compares quotes literally after `eq.`, so none may be added.
+  assert.equal(P.eqFilter('id', '3f0c1c1e-0000-4000-8000-000000000001'), 'id=eq.3f0c1c1e-0000-4000-8000-000000000001');
+  assert.equal(P.eqFilter('api_key_hash', 'abc123').includes('%22'), false);
   assert.throws(() => P.eqFilter('id,user_id', 'x'), /invalid_filter_column/);
 });
 

@@ -1,6 +1,6 @@
 # AgentHQ backend architecture
 
-Audit date: 25 November 2026. Phase 2 status is section 12. This document describes the backend that is in the repository now. No migration has been applied to the hosted project `bucmsetslcfmgbqwvilb`, and no edge function has been deployed from this work. An ephemeral local PostgreSQL 16.4 cluster did apply the migration chain and then was deleted.
+Audit date: 25 November 2026. Phase 2 status is section 12. Staging status, 28 November 2026, is section 13. This document describes the backend that is in the repository now. No migration has been applied to the production project `bucmsetslcfmgbqwvilb`, and no edge function has been deployed there from this work. The staging project `bdznqwdmwvbablnunhap` has both. An ephemeral local PostgreSQL 16.4 cluster did apply the migration chain and then was deleted.
 
 The public site and the authenticated workspace UI were left alone. The mobile app still owns its task board. `public.tasks.status` is not the runtime protocol.
 
@@ -350,3 +350,43 @@ curl -sS -H "Authorization: Bearer $API_SERVER_KEY" http://127.0.0.1:8642/v1/cap
 Load `API_SERVER_KEY` inside that shell without printing it. If the API server is not enabled, do not restart the gateway until you accept a short interruption of Telegram. After a restart, confirm a Telegram message still arrives before any Agent HQ assignment.
 
 4. Install Node on the VPS if it is missing. Copy this connector there. Point it at the staging project, with `HERMES_BASE_URL=http://127.0.0.1:8642`. Run one read-only assignment, for example: "Using public sources only, name the current stable PostgreSQL major version. Do not send messages, change files, or schedule jobs." The stored result must not start with `Development emulator`. The receipt is then read with the staging user's `agent-receipt` call.
+
+## 13. Staging status, 28 November 2026
+
+Sections 11 and 12 describe 25 November. This section records what changed and what was executed on 28 November. No Hermes process has been contacted yet. There is still no genuine assignment and no genuine Work Receipt.
+
+### What exists on staging
+
+- Project `agenthq-staging`, ref `bdznqwdmwvbablnunhap`, PostgreSQL 17, same Supabase organization as production. The organization's billing plan was not checked from the CLI.
+- All 18 migrations, applied in filename order with `supabase db push`, including `20261016000000_agent_commands_insert_ownership.sql` from `main`.
+- `agent-key-issue`, `agent-commands-create`, `agent-commands-poll`, `agent-report`, `agent-receipt`, deployed with `supabase functions deploy --use-api`.
+- No user data. The checks below create synthetic users and delete them.
+
+Production `bucmsetslcfmgbqwvilb` received nothing. The local CLI link now points at staging, so `supabase db push` cannot reach production from this checkout unless someone relinks it.
+
+### Defects found only by running against hosted Supabase
+
+| Defect | Effect | Fix |
+| --- | --- | --- |
+| `eqFilter` wrapped values in double quotes | PostgREST keeps quotes after `eq.`. Every uuid filter returned HTTP 400 and every key-hash lookup matched nothing. The owner could not issue a key and no agent key could authenticate. The in-memory stand-in stripped the quotes, so 80 local tests passed. | Percent-encode the value and do not quote it. The stand-in now compares literally. |
+| Lease token stored in plaintext | The owner, an organization member, and the `agent-commands-create` replay could read a live token. | `lease_token_hash` holds SHA-256 only. The claim function returns the token once to the service role. |
+| Receipt always said `runtime_reported` | An emulator result, or a result the connector wrote itself, carried the same evidence label as a runtime result. | `provenance.classification` is `runtime_reported`, `connector_observed`, or `development_emulator`. `runtime.emulator` is a boolean. The readable text says "development emulator, not a live agent". |
+
+### Checks executed against staging
+
+`tests/staging/run.sh` reads the staging keys from the Supabase CLI session, holds them in memory, and runs two scripts. They are not part of `npm test`.
+
+- `tests/staging/hosted.http.mjs`: 75 checks, 75 passed. Real HTTPS to the deployed functions and to PostgREST with hosted auth JWTs. Covers rejected credentials (none, anon only, tampered JWT, user JWT as agent key, unknown key), cross-user denial through the functions and directly through PostgREST, the owner-update guard, `claim_pending_commands` denied to anon and authenticated, duplicate polling, four overlapping polls producing one claim, lease hash storage, lease renewal, event order, redaction, duplicate result producing one receipt, receipt access, terminal failure, unknown outcome, cancellation and its confirmation, key rotation, and revocation.
+- `tests/staging/connector.emulator.mjs`: 25 checks, 25 passed. Starts the real connector process in emulator mode against staging. Covers the full loop to a stored receipt, the emulator labels on the row and the receipt, a connector stopped after submit and started again (one submit recorded, `needs_review`, no result, no receipt), and a revoked key.
+
+Every record those scripts write is labeled synthetic or emulator. None of it is evidence of agent work.
+
+### Known limits
+
+- A connector killed in the middle of a tick, before it saves its state file, leaves the assignment leased. AgentHQ resumes or releases it only after the five-minute lease expires, and offers the single replay only after a further ten minutes. This was read from the code, not timed on staging.
+- Ack, progress, and result reports are authorized by the agent key alone. The lease token is checked only on lease renewal. Two connectors sharing one key can both report on an assignment.
+- The connector labels its own runtime. AgentHQ cannot tell a connector that reports `hermes` from a real Hermes process. That is why receipts say "not independently verified".
+- The default poll interval is three seconds, about 29,000 function invocations a day per connector. Supabase's free plan was documented at 500,000 invocations a month when last read; that figure was not rechecked today. At that limit the demonstration week fits and a connector left running all month does not.
+- `agent_reports` grows by one heartbeat row per agent per minute. Nothing prunes it.
+- Staging auth uses the built-in email sender, which is rate-limited and intended for testing.
+

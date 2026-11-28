@@ -25,11 +25,8 @@ globalThis.Deno = {
 function match(row, filters) {
   return filters.every(([col, expr]) => {
     const [op, ...rest] = expr.split('.'); const val = rest.join('.');
-    if (op === 'eq') {
-      let v = val;
-      if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-      return String(row[col]) === v;
-    }
+    // Like hosted PostgREST: the value after `eq.` is literal. Quotes are not stripped.
+    if (op === 'eq') return String(row[col]) === val;
     if (op === 'in') return val.slice(1, -1).split(',').includes(String(row[col]));
     if (op === 'not') {
       if (val === 'is.null') return row[col] != null;

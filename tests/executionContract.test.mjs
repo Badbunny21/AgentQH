@@ -64,6 +64,9 @@ test('a work receipt is built only from recorded fields and does not claim verif
   assert.equal(built.receipt.provenance.tamperEvident, false);
   assert.equal(built.receipt.requester.displayName.available, false);
   assert.equal(built.receipt.runtime.id, 'hermes');
+  assert.equal(built.receipt.runtime.emulator, false);
+  assert.equal(built.receipt.provenance.classification, 'runtime_reported');
+  assert.match(built.receipt.text, /Evidence: runtime-reported\./);
   assert.equal(built.receipt.execution.externalRunId, 'run_1');
   assert.equal(built.receipt.usage.availability, 'measured');
   assert.equal(built.receipt.usage.inputTokens, 12);
@@ -85,6 +88,46 @@ test('a work receipt is built only from recorded fields and does not claim verif
     reports: [],
   });
   assert.equal(incomplete.ok, false);
+});
+
+test('an emulator receipt says so in structured fields, not only in the result text', () => {
+  const command = {
+    id: '22222222-2222-4222-8222-222222222222', command: 'Anything', status: 'done',
+    user_id: 'user-1', agent_id: 'agent-1', result: 'Looks like a real answer.',
+  };
+  const emulated = buildWorkReceipt({
+    recordedAt: '2026-11-28T09:00:00Z',
+    command,
+    agent: { id: 'agent-1', name: 'Hermes' },
+    reports: [{
+      id: 'e1', command_id: command.id, agent_id: 'agent-1', kind: 'result', message: command.result,
+      source: 'runtime_reported', sequence: 1, recorded_at: '2026-11-28T09:00:00Z',
+      step: { runtime: 'development-emulator' },
+    }],
+  });
+  assert.equal(emulated.ok, true);
+  // The result text here does not mention the emulator. The receipt still must.
+  assert.equal(emulated.receipt.runtime.emulator, true);
+  assert.equal(emulated.receipt.provenance.classification, 'development_emulator');
+  assert.match(emulated.receipt.provenance.note, /No agent runtime ran this assignment/);
+  assert.match(emulated.receipt.text, /Runtime: development-emulator \(development emulator, not a live agent\)/);
+  assert.match(emulated.receipt.text, /Evidence: development emulator\./);
+  assert.doesNotMatch(emulated.receipt.text, /Evidence: runtime-reported/);
+
+  // A result the connector wrote itself is not labeled as coming from the runtime.
+  const observed = buildWorkReceipt({
+    recordedAt: '2026-11-28T09:00:00Z',
+    command,
+    agent: { id: 'agent-1', name: 'Hermes' },
+    reports: [{
+      id: 'e1', command_id: command.id, agent_id: 'agent-1', kind: 'result', message: command.result,
+      source: 'connector_observed', sequence: 1, recorded_at: '2026-11-28T09:00:00Z',
+    }],
+  });
+  assert.equal(observed.receipt.runtime.emulator, false);
+  assert.equal(observed.receipt.runtime.available, false);
+  assert.equal(observed.receipt.provenance.classification, 'connector_observed');
+  assert.match(observed.receipt.text, /Evidence: connector-observed\./);
 });
 
 test('events keep reporter time separate from the time AgentHQ recorded them', () => {
