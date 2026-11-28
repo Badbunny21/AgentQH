@@ -282,6 +282,23 @@ select public.isolation_denied(
   $$select public.claim_pending_commands('40000000-0000-4000-8000-000000000001', 1, now() + interval '5 minutes')$$
 );
 reset role;
+-- Close the older pending commands for this agent so the lease block below
+-- claims exactly the seeded 'claim-me' row (seed-data fix, genuine PostgreSQL).
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', false);
+select set_config('request.jwt.claim.role', 'authenticated', false);
+select set_config('request.jwt.claims', '{"role":"authenticated","sub":"00000000-0000-4000-8000-000000000001"}', false);
+set role authenticated;
+update public.agent_commands set status = 'cancelled', updated_at = now()
+  where id in ('20000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000003');
+reset role;
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000004', false);
+select set_config('request.jwt.claim.role', 'authenticated', false);
+select set_config('request.jwt.claims', '{"role":"authenticated","sub":"00000000-0000-4000-8000-000000000004"}', false);
+set role authenticated;
+update public.agent_commands set status = 'cancelled', updated_at = now()
+  where id = '20000000-0000-4000-8000-000000000006';
+reset role;
+
 
 -- Service role without the service JWT is blocked by the owner-update trigger.
 select set_config('request.jwt.claim.sub', '', false);
