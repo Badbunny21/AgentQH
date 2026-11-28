@@ -4,7 +4,7 @@ import { AutoRefresh } from '@/components/hq/AutoRefresh';
 import { CancelForm } from '@/components/hq/Forms';
 import { CommandStatus, ErrorNote, PageHeader } from '@/components/hq/ui';
 import { OPEN_COMMAND_STATUSES, formatWhen, runtimeUsage, taskBoardLabel } from '@/lib/ops';
-import { currentUserId, loadCommand, loadReports, loadRoster, loadTask } from '@/lib/queries';
+import { currentUserId, loadCommand, loadReceipt, loadReports, loadRoster, loadTask } from '@/lib/queries';
 
 export default async function TaskDetailPage({ params }: { params: Promise<{ taskId: string }> }) {
   const { taskId } = await params;
@@ -12,7 +12,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ tas
   const [command, roster] = await Promise.all([loadCommand(userId, taskId), loadRoster(userId)]);
   if (!command.ok) return <ErrorNote message={command.error} />;
   if (command.data) {
-    const reports = await loadReports(userId, command.data.id);
+    const [reports, receipt] = await Promise.all([loadReports(userId, command.data.id), loadReceipt(userId, command.data.id)]);
     const agent = roster.agents.ok ? roster.agents.data.find(item => item.id === command.data?.agentId) : undefined;
     const open = OPEN_COMMAND_STATUSES.includes(command.data.status as typeof OPEN_COMMAND_STATUSES[number]);
     return (
@@ -25,6 +25,17 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ tas
           {command.data.progress !== null ? <p>Reported progress: {command.data.progress}. This number came from a report, not from an estimate.</p> : <p className="muted">No progress percentage has been reported.</p>}
           <h2>Result</h2>
           <p>{command.data.result || 'No result recorded.'}</p>
+        </section>
+        <section className="panel">
+          <h2>Work receipt</h2>
+          {!receipt.ok ? <ErrorNote message={receipt.error} /> : !receipt.data || !receipt.data.text ? <p className="muted">No receipt recorded yet. A receipt is stored only when a result is reported.</p> : (
+            <>
+              {receipt.data.classification === 'development_emulator' ? <p><strong>Development emulator.</strong> No agent runtime ran this assignment.</p> : null}
+              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0, font: 'inherit' }}>{receipt.data.text}</pre>
+              {receipt.data.note ? <p className="muted">{receipt.data.note}</p> : null}
+              <p className="muted">Receipt stored {formatWhen(receipt.data.recordedAt)}.</p>
+            </>
+          )}
         </section>
         <section className="panel">
           <h2>Execution reports</h2>
