@@ -238,3 +238,33 @@
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto; transition: none !important; }
 }
+
+/* Work receipt */
+.receipt { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.receipt-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 12px; border-bottom: 1px solid var(--border-strong); }
+.receipt-brand { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.receipt-brand span { color: var(--accent); }
+.receipt-label { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); }
+.receipt-sim { margin: 0; padding: 10px 12px; border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 10px; color: #fbbf24; font-size: 14px; }
+.receipt-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; overflow-wrap: anywhere; }
+.receipt-id { margin: 0; font-size: 13px; color: var(--text-dim); letter-spacing: 0.04em; }
+.receipt-rows { margin: 0; display: flex; flex-direction: column; }
+.receipt-row { display: flex; justify-content: space-between; gap: 24px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+.receipt-row dt { color: var(--text-dim); font-size: 14px; flex: 0 0 auto; }
+.receipt-row dd { margin: 0; text-align: right; font-size: 14px; overflow-wrap: anywhere; }
+.receipt-row dd.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.receipt-section h4 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.receipt-section p { margin: 0; overflow-wrap: anywhere; }
+.receipt-list, .receipt-events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.receipt-list li, .receipt-events li { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.receipt-list li span, .receipt-events li span { color: var(--text-dim); overflow-wrap: anywhere; }
+.receipt-events { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--border-strong); }
+.receipt-events time { font-size: 12px; color: var(--text-muted); }
+.receipt-note { margin: 0; font-size: 13px; color: var(--text-dim); }
+.receipt-tech { border-top: 1px solid var(--border); padding-top: 10px; }
+.receipt-tech summary { cursor: pointer; font-size: 14px; color: var(--text-dim); }
+.receipt-tech .receipt-rows { margin-top: 8px; }
+@media (max-width: 560px) {
+  .receipt-row { flex-direction: column; gap: 2px; }
+  .receipt-row dd { text-align: left; }
+}
