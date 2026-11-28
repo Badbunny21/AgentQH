@@ -189,16 +189,7 @@ export async function loadReceipt(userId: string, commandId: string) {
   if (!data) return { ok: true as const, data: null };
   const row = data as Row;
   const doc = (row.document && typeof row.document === 'object' ? row.document : {}) as Row;
-  const provenance = (doc.provenance && typeof doc.provenance === 'object' ? doc.provenance : {}) as Row;
-  return {
-    ok: true as const,
-    data: {
-      text: text(doc.text),
-      classification: text(provenance.classification),
-      note: text(provenance.note),
-      recordedAt: text(row.created_at),
-    },
-  };
+  return { ok: true as const, data: { document: doc, recordedAt: text(row.created_at) } };
 }
 
 export async function loadTasks(userId: string) {
