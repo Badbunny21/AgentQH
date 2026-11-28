@@ -21,3 +21,10 @@ grant select on table public.organization_agent_directory to authenticated;
 alter role anon set search_path = public;
 alter role authenticated set search_path = public;
 alter role service_role set search_path = public;
+
+-- Local harness fix: match hosted Supabase, where the API
+-- roles can use the auth schema helpers.
+grant usage on schema auth to anon, authenticated, service_role;
+grant execute on function auth.uid() to anon, authenticated, service_role;
+grant execute on function auth.role() to anon, authenticated, service_role;
+grant execute on function auth.jwt() to anon, authenticated, service_role;
