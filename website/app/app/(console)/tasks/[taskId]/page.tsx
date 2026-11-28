@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AutoRefresh } from '@/components/hq/AutoRefresh';
 import { CancelForm } from '@/components/hq/Forms';
+import { ReceiptCard } from '@/components/hq/ReceiptCard';
 import { CommandStatus, ErrorNote, PageHeader } from '@/components/hq/ui';
 import { OPEN_COMMAND_STATUSES, formatWhen, runtimeUsage, taskBoardLabel } from '@/lib/ops';
 import { currentUserId, loadCommand, loadReceipt, loadReports, loadRoster, loadTask } from '@/lib/queries';
@@ -27,14 +28,8 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ tas
           <p>{command.data.result || 'No result recorded.'}</p>
         </section>
         <section className="panel">
-          <h2>Work receipt</h2>
-          {!receipt.ok ? <ErrorNote message={receipt.error} /> : !receipt.data || !receipt.data.text ? <p className="muted">No receipt recorded yet. A receipt is stored only when a result is reported.</p> : (
-            <>
-              {receipt.data.classification === 'development_emulator' ? <p><strong>Development emulator.</strong> No agent runtime ran this assignment.</p> : null}
-              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0, font: 'inherit' }}>{receipt.data.text}</pre>
-              {receipt.data.note ? <p className="muted">{receipt.data.note}</p> : null}
-              <p className="muted">Receipt stored {formatWhen(receipt.data.recordedAt)}.</p>
-            </>
+          {!receipt.ok ? <ErrorNote message={receipt.error} /> : !receipt.data ? <><h2>Work receipt</h2><p className="muted">No receipt recorded yet. A receipt is stored only when a result is reported.</p></> : (
+            <ReceiptCard document={receipt.data.document} recordedAt={receipt.data.recordedAt} currentUserId={userId} />
           )}
         </section>
         <section className="panel">
