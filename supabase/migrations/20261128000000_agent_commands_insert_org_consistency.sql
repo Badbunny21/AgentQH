@@ -32,7 +32,7 @@ as $$
   );
 $$;
 
-revoke all on function public.agent_belongs_to_org(uuid, uuid) from public;
+revoke all on function public.agent_belongs_to_org(uuid, uuid) from public, anon;
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'authenticated') then
