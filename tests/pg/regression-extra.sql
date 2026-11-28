@@ -34,3 +34,12 @@ select public.isolation_denied(
     values ('20000000-0000-4000-8000-000000000093', '00000000-0000-4000-8000-000000000004', '40000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', 'operator-foreign-agent')$$
 );
 reset role;
+
+-- Helper execution privileges: authenticated and service_role only, never anon.
+reset role;
+select public.isolation_ok('helper_not_executable_by_anon',
+  not has_function_privilege('anon', 'public.agent_belongs_to_org(uuid,uuid)', 'execute'), '');
+select public.isolation_ok('helper_executable_by_authenticated',
+  has_function_privilege('authenticated', 'public.agent_belongs_to_org(uuid,uuid)', 'execute'), '');
+select public.isolation_ok('helper_executable_by_service_role',
+  has_function_privilege('service_role', 'public.agent_belongs_to_org(uuid,uuid)', 'execute'), '');
