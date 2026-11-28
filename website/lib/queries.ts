@@ -182,6 +182,25 @@ export async function loadReports(userId: string, commandId?: string) {
   return mapResult(await many(query), toReport);
 }
 
+export async function loadReceipt(userId: string, commandId: string) {
+  const { supabase } = await db();
+  const { data, error } = await supabase.from('work_receipts').select('document,created_at').eq('user_id', userId).eq('command_id', commandId).maybeSingle();
+  if (error) return { ok: false as const, error: error.message };
+  if (!data) return { ok: true as const, data: null };
+  const row = data as Row;
+  const doc = (row.document && typeof row.document === 'object' ? row.document : {}) as Row;
+  const provenance = (doc.provenance && typeof doc.provenance === 'object' ? doc.provenance : {}) as Row;
+  return {
+    ok: true as const,
+    data: {
+      text: text(doc.text),
+      classification: text(provenance.classification),
+      note: text(provenance.note),
+      recordedAt: text(row.created_at),
+    },
+  };
+}
+
 export async function loadTasks(userId: string) {
   const { supabase } = await db();
   const result = await many(supabase.from('tasks').select('*').eq('user_id', userId).order('updated_at', { ascending: false }).limit(200));
