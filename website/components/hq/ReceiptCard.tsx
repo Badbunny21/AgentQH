@@ -67,6 +67,8 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
   const shortId = receiptId ? `WR-${receiptId.replace(/^wr_/, '').slice(0, 8).toUpperCase()}` : 'Receipt';
   const assignmentText = str(assignment.text) ?? 'Assignment';
   const requesterId = str(requester.userId);
+  const agentName = str(agent.name);
+  const displayTitle = agentName ? `Assignment to ${agentName}` : 'Assignment receipt';
   const assignedBy = requesterId && requesterId === currentUserId ? 'You' : requesterId ? 'Another account member' : 'Not reported';
   const runtimeLabel = simulated ? 'Development emulator (simulated, no real agent)' : str(runtime.id) ?? 'Not reported';
   const started = str(timing.startedAt);
@@ -98,7 +100,7 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
       {simulated ? (
         <p className="receipt-sim"><strong>Simulated run.</strong> The connector's development emulator produced this result. No real agent ran this assignment.</p>
       ) : null}
-      <h3 className="receipt-title">{assignmentText}</h3>
+      <h3 className="receipt-title">{displayTitle}</h3>
       <p className="receipt-id">{shortId}</p>
       <dl className="receipt-rows">
         {rows.map(([label, value]) => (
