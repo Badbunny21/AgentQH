@@ -18,9 +18,10 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ tas
     const open = OPEN_COMMAND_STATUSES.includes(command.data.status as typeof OPEN_COMMAND_STATUSES[number]);
     return (
       <>
-        <PageHeader eyebrow="Assignment" title={command.data.command} description={agent ? agent.name : 'Agent record unavailable'} action={<CommandStatus status={command.data.status} />} />
+        <PageHeader eyebrow="Assignment" title={command.data.command.length > 70 ? (agent ? `Assignment to ${agent.name}` : 'Assignment') : command.data.command} description={agent ? agent.name : 'Agent record unavailable'} action={<CommandStatus status={command.data.status} />} />
         <AutoRefresh />
         <section className="panel">
+          <details className="assignment-full"><summary>Full assignment text</summary><p>{command.data.command}</p></details>
           <p className="muted">Created {formatWhen(command.data.createdAt)} · Updated {formatWhen(command.data.updatedAt)}</p>
           {command.data.status === 'cancelled' ? <p>Stopped in Agent HQ. The runtime has not confirmed that it stopped.</p> : null}
           {command.data.progress !== null ? <p>Reported progress: {command.data.progress}. This number came from a report, not from an estimate.</p> : <p className="muted">No progress percentage has been reported.</p>}
