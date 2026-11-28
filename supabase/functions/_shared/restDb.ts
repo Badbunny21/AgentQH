@@ -1,6 +1,6 @@
 // Dependency-free PostgREST + Auth helpers (no remote imports, so API-deployed
 // functions that boot with --no-remote still work).
-import { sha256Hex, looksLikeAgentKey } from './commandProtocol.ts';
+import { sha256Hex, looksLikeAgentKey, eqFilter } from './commandProtocol.ts';
 
 const url = () => Deno.env.get('SUPABASE_URL') ?? '';
 const key = () => Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
@@ -37,13 +37,14 @@ export async function agentFromKey(req: Request): Promise<AgentAuth | null> {
   const k = req.headers.get('x-agent-key');
   if (!looksLikeAgentKey(k)) return null;
   const hash = await sha256Hex(k);
-  const r = await rest(`agents?api_key_hash=eq.${hash}&select=id,user_id,name&limit=1`);
+  const r = await rest(`agents?${eqFilter('api_key_hash', hash)}&select=id,user_id,name&limit=1`);
   const row = Array.isArray(r.data) ? r.data[0] : null;
   return row ?? null;
 }
 
 export async function touchHeartbeat(agentId: string) {
-  await rest(`agents?id=eq.${agentId}`, {
+  // `status: online` is a stored label. Callers decide presence from last_heartbeat_at.
+  await rest(`agents?${eqFilter('id', agentId)}`, {
     method: 'PATCH',
     body: { last_heartbeat_at: new Date().toISOString(), status: 'online' },
   });

@@ -1,20 +1,21 @@
 import type { Metadata } from 'next';
+import type { ReactNode } from 'react';
 import './globals.css';
-import { SiteHeader } from '@/components/SiteHeader';
-import { SiteFooter } from '@/components/SiteFooter';
+import './hq.css';
+import './marketing.css';
 
 export const metadata: Metadata = {
-  title: 'AgentHQ — Mission control for your AI agents',
+  title: 'AgentHQ — Mission control for the AI workforce',
   description:
-    'Organize Telegram, Discord, and in-app AI agents in one home. Tasks, memory, handoffs, and live activity — built for operators.',
+    'Connect specialized AI agents, coordinate their work, monitor execution, and understand their impact. AgentHQ is the management layer for an AI workforce.',
   openGraph: {
     title: 'AgentHQ',
-    description: 'Mission control for your AI agent crew.',
+    description: 'Mission control for the AI workforce.',
     type: 'website',
   },
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <head>
@@ -25,11 +26,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           rel="stylesheet"
         />
       </head>
-      <body>
-        <SiteHeader />
-        <main>{children}</main>
-        <SiteFooter />
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

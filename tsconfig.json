@@ -11,6 +11,8 @@
   "exclude": [
     "supabase/functions",
     "website",
+    "connectors",
+    "tests",
     "node_modules"
   ]
 }

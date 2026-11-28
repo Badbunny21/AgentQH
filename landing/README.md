@@ -1,11 +1,7 @@
-# Public landing page - source ready for Julieth's logo
+# Public landing snapshot
 
-Source: the current https://agent-qh.vercel.app/ HTML retrieved October 9, 2026. Vercel project `agenthq` serves it from a September 24 CLI deployment and has no Git repository connected. The separate `agent-qh` project is connected to this repository; its Next.js preview is not this public landing page.
+The interactive public homepage is the Next.js page at `website/app/(marketing)/page.tsx`. Run it with `npm run dev` in `website` (port 3001). That page includes the product demonstration and the early-access form.
 
-This standalone page preserves the current public content, layout and original logo slots unchanged. Julieth is designing the logo herself. Hold the logo edit until she sends her image, then place that image in the header and footer for review. Do not invent a replacement asset.
+`index.html` is a static rendering of the same direction for the separate Vercel snapshot that has historically served the public URL. It is not deployed by a change in this repository. Sign-in and recorded early-access requests belong to the Next.js application. This file does not store submissions.
 
-Nothing here is deployed by this PR. No project, domain, Git connection, or production deployment setting has changed. Do not reassign the public domain or deploy the older `website/` copy as a shortcut.
-
-Preview: open `index.html` in a browser. After Julieth's image is added and reviewed, choose the deployment route for the existing `agenthq` project.
-
-The public page still contains the product's planned feature copy. Capturing this source is not verification that all those features work.
+Do not deploy either copy automatically, and do not point the public domain at a new project from this folder.

@@ -10,6 +10,9 @@ dist/
 *.orig.*
 web-build/
 website/.next/
+website/tsconfig.tsbuildinfo
+connectors/hermes/.env
+connectors/hermes/.state.json
 
 # Supabase CLI local state
 supabase/.temp/
@@ -18,3 +21,6 @@ supabase/.temp/
 .DS_Store
 .vscode/
 .idea/
+
+# Local PostgreSQL binaries used to run isolation tests. Not part of the app.
+.tools/

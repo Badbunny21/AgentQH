@@ -9,7 +9,7 @@ export default function PrivacyPage() {
   return (
     <article className="container legal-page">
       <h1>Privacy Policy</h1>
-      <p className="updated">Last updated: May 30, 2026</p>
+      <p className="updated">Last updated: November 24, 2026</p>
 
       <p>
         AgentHQ (&quot;we&quot;, &quot;us&quot;) provides a mobile application that helps you organize and work with AI
@@ -78,6 +78,13 @@ export default function PrivacyPage() {
 
       <h2>Children</h2>
       <p>AgentHQ is not intended for users under 13. We do not knowingly collect data from children.</p>
+
+      <h2>Early access</h2>
+      <p>
+        If you request early access on the website, we store the email address you submit. Company name and intended
+        use case are stored only if you provide them. We use this to contact you about AgentHQ. The request does not
+        create an account. Email the address below to ask for deletion.
+      </p>
 
       <h2>Changes</h2>
       <p>

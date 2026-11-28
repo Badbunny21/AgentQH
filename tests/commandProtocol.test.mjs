@@ -44,3 +44,52 @@ test('progress is clamped', () => {
   assert.equal(P.clampProgress(-5), 0);
   assert.equal(P.clampProgress('x'), null);
 });
+
+test('filter values stay inside one quoted equality', () => {
+  const f = P.eqFilter('client_key', 'a,b&status=eq.x');
+  assert.equal(decodeURIComponent(f.slice('client_key=eq.'.length)), '"a,b&status=eq.x"');
+  assert.throws(() => P.eqFilter('id,user_id', 'x'), /invalid_filter_column/);
+});
+
+test('leases, cancellation confirmation, and unknown outcomes follow the recovery rules', () => {
+  const now = Date.parse('2026-11-25T12:00:00Z');
+  const held = { status: 'in_progress', lease_expires_at: '2026-11-25T12:04:00Z', submit_started_at: null, external_run_id: null, replay_offered_at: null };
+  assert.equal(P.leaseRecoveryAction(held, now), 'active');
+  assert.equal(P.leaseRecoveryAction({ ...held, lease_expires_at: '2026-11-25T11:00:00Z' }, now), 'release');
+  assert.equal(P.leaseRecoveryAction({
+    ...held, lease_expires_at: '2026-11-25T11:00:00Z', external_run_id: 'run_1',
+  }, now), 'resume');
+  assert.equal(P.leaseRecoveryAction({
+    ...held, lease_expires_at: '2026-11-25T11:00:00Z', submit_started_at: '2026-11-25T11:55:00Z',
+  }, now), 'wait');
+  assert.equal(P.leaseRecoveryAction({
+    ...held, lease_expires_at: '2026-11-25T11:00:00Z', submit_started_at: '2026-11-25T11:40:00Z',
+  }, now), 'offer_replay');
+  assert.equal(P.leaseRecoveryAction({
+    ...held,
+    lease_expires_at: '2026-11-25T11:00:00Z',
+    submit_started_at: '2026-11-25T11:40:00Z',
+    replay_offered_at: '2026-11-25T11:50:00Z',
+  }, now), 'quarantine');
+  assert.equal(P.checkReport('cancel_confirmed', 'cancelled').ok, true);
+  assert.equal(P.checkReport('cancel_confirmed', 'in_progress').error, 'cancel_not_requested');
+  assert.equal(P.checkReport('error', 'claimed', { failureClass: 'unknown_outcome' }).nextStatus, 'needs_review');
+  assert.equal(P.checkReport('lease', 'done').error, 'command_already_closed');
+  assert.equal(P.presenceFromHeartbeat('2026-11-25T11:40:00Z', now), 'expired');
+  assert.equal(P.presenceFromHeartbeat('2026-11-25T11:55:00Z', now), 'online');
+});
+
+test('report text redacts key-shaped secrets and drops reasoning', () => {
+  const key = 'ahq_' + 'ab'.repeat(24);
+  assert.equal(P.redactUntrustedText(`use ${key} now`), 'use [redacted] now');
+  const step = P.sanitizeStep({ token: 'sk-abcdefghijklmnopqrstuvwxyz', nested: { ok: true } });
+  assert.equal(step.ok, true);
+  assert.equal(step.value.token, '[redacted]');
+  const hidden = P.sanitizeStep({ reasoning: 'private chain', note: 'visible' });
+  assert.equal(hidden.ok, true);
+  assert.equal('reasoning' in hidden.value, false);
+  assert.equal(hidden.value.note, 'visible');
+  const huge = P.sanitizeStep({ a: 'x'.repeat(3000), b: 'y'.repeat(3000), c: 'z'.repeat(3000), d: 'q'.repeat(3000) });
+  assert.equal(huge.ok, false);
+  assert.equal(huge.error, 'step_too_large');
+});

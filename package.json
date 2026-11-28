@@ -8,7 +8,8 @@
     "android": "expo start --android --lan",
     "ios": "expo start --ios --lan",
     "web": "expo start --web",
-    "test": "node --experimental-strip-types --test tests/commandProtocol.test.mjs tests/commandLoop.e2e.test.mjs",
+    "test": "node --experimental-strip-types --test tests/*.mjs",
+    "connector:hermes": "node --experimental-strip-types connectors/hermes/run.ts",
     "build:ios": "eas build --platform ios --profile preview",
     "build:ios:prod": "eas build --platform ios --profile production",
     "submit:ios": "eas submit --platform ios --profile production"

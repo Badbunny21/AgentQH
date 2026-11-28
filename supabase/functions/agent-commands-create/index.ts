@@ -1,4 +1,5 @@
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
+import { eqFilter } from '../_shared/commandProtocol.ts';
 import { rest, userFromRequest } from '../_shared/restDb.ts';
 
 // App -> AgentHQ. Auth: user JWT. Body: { agentId, command, clientKey? }
@@ -9,7 +10,7 @@ Deno.serve(async (req) => {
   const user = await userFromRequest(req);
   if (!user) return jsonResponse({ error: 'unauthorized' }, 401);
 
-  let body: { agentId?: string; command?: string; clientKey?: string };
+  let body: { agentId?: string; command?: string; clientKey?: string; expiresAt?: string };
   try { body = await req.json(); } catch { return jsonResponse({ error: 'invalid_json' }, 400); }
 
   const agentId = body.agentId?.trim();
@@ -19,22 +20,32 @@ Deno.serve(async (req) => {
   if (!command) return jsonResponse({ error: 'command_required' }, 400);
   if (command.length > 4000) return jsonResponse({ error: 'command_too_long' }, 400);
 
-  const agent = await rest(`agents?id=eq.${encodeURIComponent(agentId)}&user_id=eq.${user.id}&select=id&limit=1`);
+  let expiresAt: string | null = null;
+  if (body.expiresAt != null) {
+    const expires = Date.parse(body.expiresAt);
+    if (Number.isNaN(expires) || expires <= Date.now()) return jsonResponse({ error: 'invalid_expires_at' }, 400);
+    if (expires - Date.now() > 30 * 24 * 60 * 60 * 1000) return jsonResponse({ error: 'expires_too_far' }, 400);
+    expiresAt = new Date(expires).toISOString();
+  }
+
+  const agent = await rest(`agents?${eqFilter('id', agentId)}&${eqFilter('user_id', user.id)}&select=id&limit=1`);
   if (!Array.isArray(agent.data) || agent.data.length === 0) return jsonResponse({ error: 'agent_not_found' }, 404);
 
   if (clientKey) {
     const existing = await rest(
-      `agent_commands?agent_id=eq.${agentId}&client_key=eq.${encodeURIComponent(clientKey)}&select=*&limit=1`
+      `agent_commands?${eqFilter('agent_id', agentId)}&${eqFilter('client_key', clientKey)}&select=*&limit=1`
     );
-    if (Array.isArray(existing.data) && existing.data[0]) {
-      return jsonResponse({ command: existing.data[0], deduplicated: true });
+    const existingRow = Array.isArray(existing.data) ? existing.data[0] as { command?: string } | undefined : undefined;
+    if (existingRow) {
+      if (existingRow.command !== command) return jsonResponse({ error: 'idempotency_conflict' }, 409);
+      return jsonResponse({ command: existingRow, deduplicated: true });
     }
   }
 
   const ins = await rest('agent_commands', {
     method: 'POST',
     prefer: 'return=representation',
-    body: { user_id: user.id, agent_id: agentId, command, client_key: clientKey },
+    body: { user_id: user.id, agent_id: agentId, command, client_key: clientKey, expires_at: expiresAt },
   });
   if (!ins.ok || !Array.isArray(ins.data)) return jsonResponse({ error: 'create_failed' }, 500);
   return jsonResponse({ command: ins.data[0], deduplicated: false }, 201);

@@ -23,6 +23,7 @@
 
 html {
   scroll-behavior: smooth;
+  color-scheme: dark;
 }
 
 body {
@@ -66,6 +67,7 @@ a {
   padding: 14px 28px;
   border-radius: 999px;
   border: none;
+  font-family: inherit;
   font-weight: 600;
   font-size: 16px;
   color: #0a0a0a;
@@ -88,6 +90,7 @@ a {
   border: 1px solid var(--border-strong);
   background: var(--c2);
   color: var(--text);
+  font-family: inherit;
   font-weight: 500;
   font-size: 15px;
   transition: border-color 0.2s, background 0.2s;

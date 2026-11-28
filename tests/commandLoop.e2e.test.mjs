@@ -6,7 +6,14 @@ import { randomUUID } from 'node:crypto';
 import { sha256Hex, generateAgentKey } from '../supabase/functions/_shared/commandProtocol.ts';
 
 const USER = 'user-1';
-const db = { agents: [], agent_commands: [], agent_reports: [] };
+const db = {
+  agents: [],
+  agent_commands: [],
+  agent_reports: [],
+  work_receipts: [],
+  assignment_usage: [],
+  assignment_costs: [],
+};
 const handlers = {};
 
 globalThis.Deno = {
@@ -17,9 +24,20 @@ globalThis.Deno = {
 function match(row, filters) {
   return filters.every(([col, expr]) => {
     const [op, ...rest] = expr.split('.'); const val = rest.join('.');
-    if (op === 'eq') return String(row[col]) === val;
+    if (op === 'eq') {
+      let v = val;
+      if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      return String(row[col]) === v;
+    }
     if (op === 'in') return val.slice(1, -1).split(',').includes(String(row[col]));
-    if (op === 'not') { const m = val.match(/^in\.\((.*)\)$/); return !m[1].split(',').includes(String(row[col])); }
+    if (op === 'not') {
+      if (val === 'is.null') return row[col] != null;
+      const m = val.match(/^in\.\((.*)\)$/);
+      return !m[1].split(',').includes(String(row[col]));
+    }
+    if (op === 'is') return val === 'null' ? row[col] == null : String(row[col]) === val;
+    if (op === 'lt') return row[col] != null && String(row[col]) < val;
+    if (op === 'gt') return row[col] != null && String(row[col]) > val;
     throw new Error('op ' + op);
   });
 }
@@ -27,10 +45,28 @@ function match(row, filters) {
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
   if (u.pathname === '/auth/v1/user') {
-    return init.headers.Authorization === 'Bearer user-jwt'
-      ? new Response(JSON.stringify({ id: USER })) : new Response('{}', { status: 401 });
+    if (init.headers.Authorization === 'Bearer user-jwt') return new Response(JSON.stringify({ id: USER }));
+    if (init.headers.Authorization === 'Bearer user-2') return new Response(JSON.stringify({ id: 'user-2' }));
+    return new Response('{}', { status: 401 });
+  }
+  if (u.pathname === '/rest/v1/rpc/claim_pending_commands') {
+    const claim = JSON.parse(init.body);
+    const nowIso = new Date().toISOString();
+    const picked = db.agent_commands
+      .filter(row => row.agent_id === claim.p_agent_id && row.status === 'pending' && (!row.expires_at || row.expires_at > nowIso))
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
+      .slice(0, claim.p_limit);
+    for (const row of picked) {
+      row.status = 'claimed';
+      row.claimed_at = row.claimed_at ?? nowIso;
+      row.lease_token = `${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`;
+      row.lease_expires_at = claim.p_lease_until;
+      row.updated_at = nowIso;
+    }
+    return new Response(JSON.stringify(picked));
   }
   const table = u.pathname.replace('/rest/v1/', '');
+  if (!db[table]) db[table] = [];
   const filters = [...u.searchParams].filter(([k]) => !['select', 'order', 'limit'].includes(k));
   const method = init.method ?? 'GET';
   const body = init.body ? JSON.parse(init.body) : null;
@@ -47,6 +83,10 @@ globalThis.fetch = async (url, init = {}) => {
     if (body.client_key && db[table].some(r => r.agent_id === body.agent_id && r.client_key === body.client_key)) {
       return new Response('{}', { status: 409 });
     }
+    if (body.command_id && ['work_receipts', 'assignment_usage', 'assignment_costs'].includes(table)
+      && db[table].some(r => r.command_id === body.command_id)) {
+      return new Response(JSON.stringify({ code: '23505' }), { status: 409 });
+    }
     db[table].push(row);
     return new Response(JSON.stringify(ret ? [row] : null), { status: 201 });
   }
@@ -57,7 +97,7 @@ globalThis.fetch = async (url, init = {}) => {
   }
 };
 
-for (const name of ['agent-commands-create', 'agent-commands-poll', 'agent-report', 'agent-key-issue']) {
+for (const name of ['agent-commands-create', 'agent-commands-poll', 'agent-report', 'agent-key-issue', 'agent-receipt']) {
   await import(`../supabase/functions/${name}/index.ts?${name}`);
   handlers[name] = globalThis.__last;
 }
@@ -67,7 +107,16 @@ const call = (name, body, headers = {}) =>
 const json = async r => ({ status: r.status, ...(await r.json()) });
 const user = { Authorization: 'Bearer user-jwt' };
 
-test('full demo loop: command -> claimed -> ack -> progress -> done, with audit trail', async () => {
+let tail = Promise.resolve();
+function serial(name, fn) {
+  test(name, () => {
+    const run = tail.then(fn, fn);
+    tail = run.then(() => {}, () => {});
+    return run;
+  });
+}
+
+serial('full demo loop: command -> claimed -> ack -> progress -> done, with audit trail', async () => {
   const agentId = randomUUID();
   db.agents.push({ id: agentId, user_id: USER, name: 'Hermes', api_key_hash: null, last_heartbeat_at: null });
 
@@ -91,8 +140,14 @@ test('full demo loop: command -> claimed -> ack -> progress -> done, with audit 
   const poll = await json(await call('agent-commands-poll', {}, key));
   assert.equal(poll.commands.length, 1);
   assert.equal(poll.commands[0].command, 'Summarize my inbox');
+  assert.equal(typeof poll.commands[0].lease_token, 'string');
   assert.equal(db.agent_commands[0].status, 'claimed');
-  assert.equal((await json(await call('agent-commands-poll', {}, key))).commands.length, 0);
+  const again = await json(await call('agent-commands-poll', {}, key));
+  assert.equal(again.commands.length, 0);
+  assert.equal(again.open.length, 1);
+  assert.equal(again.open[0].id, created.command.id);
+  assert.equal(again.open[0].lease_token, undefined);
+  assert.ok(Array.isArray(again.cancellations));
   assert.equal(db.agents[0].status, 'online');
   assert.ok(db.agents[0].last_heartbeat_at);
 
@@ -106,7 +161,7 @@ test('full demo loop: command -> claimed -> ack -> progress -> done, with audit 
   // duplicate report changes nothing
   const rd = await json(await call('agent-report', { commandId: id, kind: 'progress', progress: 50, clientKey: 'r2' }, key));
   assert.equal(rd.deduplicated, true);
-  assert.equal(db.agent_reports.length, 2);
+  assert.equal(db.agent_reports.filter(r => r.kind === 'progress').length, 1);
 
   await call('agent-report', { commandId: id, kind: 'result', message: '12 emails, 2 need you', clientKey: 'r3' }, key);
   assert.equal(db.agent_commands[0].status, 'done');
@@ -116,10 +171,21 @@ test('full demo loop: command -> claimed -> ack -> progress -> done, with audit 
   const late = await json(await call('agent-report', { commandId: id, kind: 'progress', clientKey: 'r4' }, key));
   assert.equal(late.status, 409);
   assert.equal(late.error, 'command_already_closed');
-  assert.deepEqual(db.agent_reports.map(r => r.kind), ['ack', 'progress', 'result']);
+  assert.deepEqual(db.agent_reports.map(r => r.kind).filter(kind => kind !== 'heartbeat'), ['ack', 'progress', 'result']);
+  assert.ok(db.agent_reports.some(r => r.kind === 'heartbeat' && r.source === 'platform_observed'));
+  const receipt = db.work_receipts.find(item => item.command_id === id);
+  assert.equal(receipt.document.provenance.independentlyVerified, false);
+  assert.equal(receipt.document.provenance.tamperEvident, false);
+  assert.equal(receipt.document.result.text, '12 emails, 2 need you');
+  assert.equal(receipt.document.cost.availability, 'unavailable');
+  assert.equal(receipt.document.cost.amount, null);
+  assert.equal(db.assignment_costs.find(item => item.command_id === id).amount, null);
+  const fetched = await json(await call('agent-receipt', { commandId: id }, user));
+  assert.equal(fetched.availability, 'recorded');
+  assert.equal(fetched.receipt.receiptId, `wr_${id}`);
 });
 
-test('stop signal and failure surface visibly; other users cannot command an agent', async () => {
+serial('stop signal and failure surface visibly; other users cannot command an agent', async () => {
   const agentId = randomUUID();
   db.agents.push({ id: agentId, user_id: USER, name: 'A2', api_key_hash: null });
   const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
@@ -136,4 +202,104 @@ test('stop signal and failure surface visibly; other users cannot command an age
 
   const intruder = await json(await call('agent-commands-create', { agentId, command: 'x' }, { Authorization: 'Bearer nope' }));
   assert.equal(intruder.status, 401);
+});
+
+serial('keys are revocable and one agent cannot see another agent queue', async () => {
+  const agentA = randomUUID();
+  const agentB = randomUUID();
+  db.agents.push({ id: agentA, user_id: USER, name: 'A', api_key_hash: null });
+  db.agents.push({ id: agentB, user_id: USER, name: 'B', api_key_hash: null });
+  const keyA = (await json(await call('agent-key-issue', { agentId: agentA }, user))).apiKey;
+  const keyB = (await json(await call('agent-key-issue', { agentId: agentB }, user))).apiKey;
+  const created = await json(await call('agent-commands-create', { agentId: agentA, command: 'Only A' }, user));
+  const seenByB = await json(await call('agent-commands-poll', {}, { 'x-agent-key': keyB }));
+  assert.equal(seenByB.commands.length, 0);
+  const foreign = await json(await call('agent-report', { commandId: created.command.id, kind: 'ack' }, { 'x-agent-key': keyB }));
+  assert.equal(foreign.status, 404);
+
+  const revoked = await json(await call('agent-key-issue', { agentId: agentA, revoke: true }, user));
+  assert.equal(revoked.revoked, true);
+  assert.equal((await call('agent-commands-poll', {}, { 'x-agent-key': keyA })).status, 401);
+  const otherUser = await json(await call('agent-commands-create', { agentId: agentA, command: 'nope' }, { Authorization: 'Bearer user-2' }));
+  assert.equal(otherUser.status, 404);
+});
+
+serial('expired assignments are not claimed and an unknown submit is not queued again', async () => {
+  const agentId = randomUUID();
+  db.agents.push({ id: agentId, user_id: USER, name: 'Expiry', api_key_hash: null });
+  const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
+  const key = { 'x-agent-key': apiKey };
+  const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const created = await json(await call('agent-commands-create', { agentId, command: 'Do it soon', expiresAt: expires }, user));
+  assert.equal(created.status, 201);
+  const row = db.agent_commands.find(item => item.id === created.command.id);
+  row.expires_at = new Date(Date.now() - 1000).toISOString();
+  const poll = await json(await call('agent-commands-poll', {}, key));
+  assert.equal(poll.commands.some(item => item.id === row.id), false);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.failure_class, 'expired');
+
+  const open = await json(await call('agent-commands-create', { agentId, command: 'Maybe sent' }, user));
+  const openRow = db.agent_commands.find(item => item.id === open.command.id);
+  openRow.status = 'claimed';
+  openRow.submit_started_at = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+  openRow.replay_offered_at = new Date(Date.now() - 60 * 1000).toISOString();
+  openRow.lease_expires_at = new Date(Date.now() - 1000).toISOString();
+  openRow.external_run_id = null;
+  await call('agent-commands-poll', {}, key);
+  assert.equal(openRow.status, 'needs_review');
+  assert.equal(openRow.failure_class, 'unknown_outcome');
+  assert.equal(db.agent_reports.some(item => item.command_id === openRow.id && item.failure_class === 'unknown_outcome' && item.source === 'platform_observed'), true);
+});
+
+serial('cancellation can be confirmed after the assignment is closed, and a lease token is required', async () => {
+  const agentId = randomUUID();
+  db.agents.push({ id: agentId, user_id: USER, name: 'Cancel', api_key_hash: null });
+  const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
+  const key = { 'x-agent-key': apiKey };
+  const created = await json(await call('agent-commands-create', { agentId, command: 'Stop this' }, user));
+  const claimed = await json(await call('agent-commands-poll', {}, key));
+  const token = claimed.commands[0].lease_token;
+  const row = db.agent_commands.find(item => item.id === created.command.id);
+  const wrong = await json(await call('agent-report', { commandId: row.id, kind: 'lease', leaseToken: 'nope', clientKey: 'lease-wrong' }, key));
+  assert.equal(wrong.status, 409);
+  assert.equal(wrong.error, 'lease_held');
+  const renewed = await json(await call('agent-report', { commandId: row.id, kind: 'lease', leaseToken: token, clientKey: 'lease-ok' }, key));
+  assert.equal(renewed.status, 200);
+  row.status = 'cancelled';
+  row.updated_at = new Date().toISOString();
+  const early = await json(await call('agent-report', { commandId: row.id, kind: 'cancel_confirmed', clientKey: 'cancel-1' }, key));
+  assert.equal(early.status, 200);
+  assert.equal(row.status, 'cancelled');
+  assert.ok(row.cancel_confirmed_at);
+  const again = await json(await call('agent-report', { commandId: row.id, kind: 'progress', clientKey: 'late' }, key));
+  assert.equal(again.status, 409);
+});
+
+serial('two polls cannot both claim one pending assignment', async () => {
+  const agentId = randomUUID();
+  db.agents.push({ id: agentId, user_id: USER, name: 'Race', api_key_hash: null });
+  const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
+  const key = { 'x-agent-key': apiKey };
+  await call('agent-commands-create', { agentId, command: 'Once' }, user);
+  const [first, second] = await Promise.all([
+    json(await call('agent-commands-poll', {}, key)),
+    json(await call('agent-commands-poll', {}, key)),
+  ]);
+  const claimed = first.commands.length + second.commands.length;
+  assert.equal(claimed, 1);
+});
+
+serial('a repeated result client key does not create a second receipt', async () => {
+  const agentId = randomUUID();
+  db.agents.push({ id: agentId, user_id: USER, name: 'Receipt', api_key_hash: null });
+  const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
+  const key = { 'x-agent-key': apiKey };
+  const created = await json(await call('agent-commands-create', { agentId, command: 'Write the note' }, user));
+  await call('agent-commands-poll', {}, key);
+  await call('agent-report', { commandId: created.command.id, kind: 'result', message: 'Note written', clientKey: 'same-result' }, key);
+  const duplicate = await json(await call('agent-report', { commandId: created.command.id, kind: 'result', message: 'Note written', clientKey: 'same-result' }, key));
+  assert.equal(duplicate.deduplicated, true);
+  assert.equal(db.work_receipts.filter(item => item.command_id === created.command.id).length, 1);
+  assert.equal(duplicate.receipt.result.text, 'Note written');
 });

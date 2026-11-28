@@ -17,7 +17,7 @@ export interface AgentCommand {
 export interface AgentReport {
   id: string;
   commandId: string | null;
-  kind: 'ack' | 'progress' | 'result' | 'error' | 'stop' | 'heartbeat';
+  kind: 'ack' | 'progress' | 'result' | 'error' | 'stop' | 'heartbeat' | 'lease' | 'cancel_confirmed';
   message: string | null;
   progress: number | null;
   createdAt: string;

@@ -151,7 +151,21 @@ npm ci
 npm run dev
 ```
 
-For a production build, run `npm run build` in `website`. The website source in this repository currently differs from the public Vercel landing page. Confirm Vercel's deployment source before deploying it; do not overwrite the public page with this older copy.
+For a production build, run `npm run build` in `website`. The local public homepage is `website/app/(marketing)/page.tsx`. The live Vercel project that currently serves `https://agent-qh.vercel.app` is a separate deployment of `landing/` and is not updated by a local website build. Confirm the deployment source before publishing. Do not deploy from this repository automatically.
+
+### Desktop headquarters
+
+The authenticated desktop app lives in the same Next.js project, under `/app`. The public homepage at `/` is the workforce-management marketing page. `/preview` points back to that homepage.
+
+```text
+cd website
+npm ci
+npm run dev
+```
+
+The dev server uses port 3001. It reads `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` from the repository `.env` when the `NEXT_PUBLIC_` copies are absent. Use the anon key only.
+
+The Hermes connector is documented in [connectors/hermes/README.md](connectors/hermes/README.md). `npm run connector:hermes` from the repository root runs it. Without Hermes credentials it uses a labeled development emulator. Architecture and audit notes are in [docs/AGENT_HQ_V2_PLAN.md](docs/AGENT_HQ_V2_PLAN.md).
 
 ## Built for LA Hacks
 
