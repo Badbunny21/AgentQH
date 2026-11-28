@@ -231,7 +231,7 @@
   .menu-btn { display: inline-grid; }
   .metric-grid, .split, .card-grid, .filters { grid-template-columns: 1fr; flex-direction: column; align-items: stretch; }
   .content { padding: 20px 16px 48px; }
-  .topbar { flex-wrap: wrap; }
+  .topbar { flex-wrap: wrap; position: static; }
   .search { order: 5; flex-basis: 100%; }
 }
 
