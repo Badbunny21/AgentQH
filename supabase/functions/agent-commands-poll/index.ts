@@ -1,6 +1,6 @@
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import {
-  LEASE_MS, PROTOCOL_VERSION, cmpFilter, eqFilter, generateLeaseToken, isCommandExpired, leaseRecoveryAction,
+  LEASE_MS, PROTOCOL_VERSION, cmpFilter, eqFilter, generateLeaseToken, isCommandExpired, leaseRecoveryAction, sha256Hex,
 } from '../_shared/commandProtocol.ts';
 import { agentFromKey, rest, touchHeartbeat } from '../_shared/restDb.ts';
 
@@ -17,6 +17,7 @@ interface CommandRow {
   lease_expires_at?: string | null;
   replay_offered_at?: string | null;
   expires_at?: string | null;
+  /** Present only on rows returned by claim_pending_commands. Never read from the table. */
   lease_token?: string | null;
 }
 
@@ -39,6 +40,7 @@ function publicCommand(row: CommandRow, leaseToken?: string) {
 
 // Agent backend -> AgentHQ. Auth: x-agent-key.
 // commands: pending rows this request claimed, with a lease token.
+// The lease token is returned once and only its SHA-256 is stored (lease_token_hash).
 // open: leased rows, without the lease token.
 // resumed: expired leases whose external run id is already known. Read them; do not submit again.
 // replay: one chance to repeat an idempotent submit after the outcome was lost.
@@ -124,7 +126,7 @@ Deno.serve(async (req) => {
       const token = generateLeaseToken();
       const offered = await rest(`${base}&external_run_id=is.null&replay_offered_at=is.null`, {
         method: 'PATCH', prefer: 'return=representation',
-        body: { replay_offered_at: nowIso, lease_token: token, lease_expires_at: leaseUntil, updated_at: nowIso },
+        body: { replay_offered_at: nowIso, lease_token_hash: await sha256Hex(token), lease_expires_at: leaseUntil, updated_at: nowIso },
       });
       if (rowsOf(offered.data).length === 0) continue;
       replay.push(publicCommand(row, token));
@@ -133,14 +135,14 @@ Deno.serve(async (req) => {
       const token = generateLeaseToken();
       const resumedRow = await rest(`${base}&${eqFilter('external_run_id', row.external_run_id)}`, {
         method: 'PATCH', prefer: 'return=representation',
-        body: { lease_token: token, lease_expires_at: leaseUntil, updated_at: nowIso },
+        body: { lease_token_hash: await sha256Hex(token), lease_expires_at: leaseUntil, updated_at: nowIso },
       });
       if (rowsOf(resumedRow.data).length === 0) continue;
       resumed.push(publicCommand({ ...row, external_run_id: row.external_run_id }, token));
     } else if (action === 'release') {
       await rest(`${base}&submit_started_at=is.null&external_run_id=is.null`, {
         method: 'PATCH',
-        body: { status: 'pending', lease_token: null, lease_expires_at: null, updated_at: nowIso },
+        body: { status: 'pending', lease_token_hash: null, lease_expires_at: null, updated_at: nowIso },
       });
     }
   }

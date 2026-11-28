@@ -2,7 +2,15 @@ import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import { eqFilter } from '../_shared/commandProtocol.ts';
 import { rest, userFromRequest } from '../_shared/restDb.ts';
 
-// App -> AgentHQ. Auth: user JWT. Body: { agentId, command, clientKey? }
+// The lease belongs to the connector that claimed the row. The requesting user
+// never needs it, so it is not part of what this function returns.
+function forRequester(row: unknown) {
+  if (!row || typeof row !== 'object') return row;
+  const { lease_token_hash: _leaseHash, ...rest } = row as Record<string, unknown>;
+  return rest;
+}
+
+// App -> AgentHQ. Auth: user JWT. Body: { agentId, command, clientKey?, expiresAt? }
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return optionsResponse();
   if (req.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405);
@@ -38,7 +46,7 @@ Deno.serve(async (req) => {
     const existingRow = Array.isArray(existing.data) ? existing.data[0] as { command?: string } | undefined : undefined;
     if (existingRow) {
       if (existingRow.command !== command) return jsonResponse({ error: 'idempotency_conflict' }, 409);
-      return jsonResponse({ command: existingRow, deduplicated: true });
+      return jsonResponse({ command: forRequester(existingRow), deduplicated: true });
     }
   }
 
@@ -48,5 +56,5 @@ Deno.serve(async (req) => {
     body: { user_id: user.id, agent_id: agentId, command, client_key: clientKey, expires_at: expiresAt },
   });
   if (!ins.ok || !Array.isArray(ins.data)) return jsonResponse({ error: 'create_failed' }, 500);
-  return jsonResponse({ command: ins.data[0], deduplicated: false }, 201);
+  return jsonResponse({ command: forRequester(ins.data[0]), deduplicated: false }, 201);
 });

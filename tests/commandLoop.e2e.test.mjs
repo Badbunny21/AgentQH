@@ -58,14 +58,22 @@ globalThis.fetch = async (url, init = {}) => {
       .filter(row => row.agent_id === claim.p_agent_id && row.status === 'pending' && (!row.expires_at || row.expires_at > nowIso))
       .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
       .slice(0, claim.p_limit);
+    // Mirrors claim_pending_commands: the row keeps only the hash, the caller gets the token once.
+    const returned = [];
     for (const row of picked) {
+      const token = `${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`;
       row.status = 'claimed';
       row.claimed_at = row.claimed_at ?? nowIso;
-      row.lease_token = `${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`;
+      row.lease_token_hash = await sha256Hex(token);
       row.lease_expires_at = claim.p_lease_until;
       row.updated_at = nowIso;
+      returned.push({
+        id: row.id, command: row.command, status: row.status, created_at: row.created_at,
+        external_run_id: row.external_run_id ?? null, submit_started_at: row.submit_started_at ?? null,
+        lease_token: token,
+      });
     }
-    return new Response(JSON.stringify(picked));
+    return new Response(JSON.stringify(returned));
   }
   const table = u.pathname.replace('/rest/v1/', '');
   if (!db[table]) db[table] = [];
@@ -144,6 +152,16 @@ serial('full demo loop: command -> claimed -> ack -> progress -> done, with audi
   assert.equal(poll.commands[0].command, 'Summarize my inbox');
   assert.equal(typeof poll.commands[0].lease_token, 'string');
   assert.equal(db.agent_commands[0].status, 'claimed');
+  // The row keeps a hash of the lease token, never the token.
+  assert.equal(db.agent_commands[0].lease_token_hash, await sha256Hex(poll.commands[0].lease_token));
+  assert.equal('lease_token' in db.agent_commands[0], false);
+  assert.equal(JSON.stringify(db.agent_commands[0]).includes(poll.commands[0].lease_token), false);
+  // The requesting user gets neither the token nor its hash, even on the replayed create.
+  const replayed = await json(await call('agent-commands-create', { agentId, command: 'Summarize my inbox', clientKey: 'k1' }, user));
+  assert.equal(replayed.deduplicated, true);
+  assert.equal(replayed.command.status, 'claimed');
+  assert.equal('lease_token_hash' in replayed.command, false);
+  assert.equal('lease_token' in replayed.command, false);
   const again = await json(await call('agent-commands-poll', {}, key));
   assert.equal(again.commands.length, 0);
   assert.equal(again.open.length, 1);
@@ -268,6 +286,8 @@ serial('cancellation can be confirmed after the assignment is closed, and a leas
   assert.equal(wrong.error, 'lease_held');
   const renewed = await json(await call('agent-report', { commandId: row.id, kind: 'lease', leaseToken: token, clientKey: 'lease-ok' }, key));
   assert.equal(renewed.status, 200);
+  assert.equal(row.lease_token_hash, await sha256Hex(token));
+  assert.equal('lease_token' in row, false);
   row.status = 'cancelled';
   row.updated_at = new Date().toISOString();
   const early = await json(await call('agent-report', { commandId: row.id, kind: 'cancel_confirmed', clientKey: 'cancel-1' }, key));

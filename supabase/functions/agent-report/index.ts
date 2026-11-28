@@ -1,7 +1,7 @@
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import {
   PROTOCOL_VERSION, ProtocolInputError, checkReport, clampProgress, eqFilter, isReportKind, isUuid,
-  parseEventSource, parseFailureClass, redactUntrustedText, sameToken, sanitizeStep, LEASE_MS,
+  parseEventSource, parseFailureClass, redactUntrustedText, sameToken, sanitizeStep, sha256Hex, LEASE_MS,
 } from '../_shared/commandProtocol.ts';
 import { buildWorkReceipt, defaultSourceFor } from '../_shared/executionContract.ts';
 import { agentFromKey, rest, touchHeartbeat } from '../_shared/restDb.ts';
@@ -17,7 +17,7 @@ interface CommandRow {
   completed_at?: string | null;
   external_run_id?: string | null;
   submit_started_at?: string | null;
-  lease_token?: string | null;
+  lease_token_hash?: string | null;
   result?: string | null;
   organization_id?: string | null;
 }
@@ -28,7 +28,7 @@ function firstRow<T>(data: unknown): T | null {
 
 async function loadCommand(agentId: string, commandId: string): Promise<CommandRow | null> {
   const cmd = await rest(
-    `agent_commands?${eqFilter('id', commandId)}&${eqFilter('agent_id', agentId)}&select=id,status,command,user_id,agent_id,created_at,started_at,completed_at,external_run_id,submit_started_at,lease_token,result,organization_id&limit=1`,
+    `agent_commands?${eqFilter('id', commandId)}&${eqFilter('agent_id', agentId)}&select=id,status,command,user_id,agent_id,created_at,started_at,completed_at,external_run_id,submit_started_at,lease_token_hash,result,organization_id&limit=1`,
   );
   return firstRow<CommandRow>(cmd.data);
 }
@@ -166,10 +166,13 @@ Deno.serve(async (req) => {
   const check = checkReport(kind, current?.status ?? null, { failureClass });
   if (!check.ok) return jsonResponse({ error: check.error }, check.status);
 
+  // Only the SHA-256 of a lease token is stored. Compare and renew by hash.
+  let offeredLeaseHash: string | null = null;
   if (kind === 'lease') {
     const offered = typeof body.leaseToken === 'string' ? body.leaseToken : '';
     if (!offered) return jsonResponse({ error: 'lease_token_required' }, 400);
-    if (current?.lease_token && !sameToken(offered, current.lease_token)) {
+    offeredLeaseHash = await sha256Hex(offered);
+    if (current?.lease_token_hash && !sameToken(offeredLeaseHash, current.lease_token_hash)) {
       return jsonResponse({ error: 'lease_held' }, 409);
     }
   }
@@ -211,8 +214,8 @@ Deno.serve(async (req) => {
       }
       if (kind === 'error' && failureClass) patch.failure_class = failureClass;
     }
-    if (kind === 'lease') {
-      patch.lease_token = body.leaseToken;
+    if (kind === 'lease' && offeredLeaseHash) {
+      patch.lease_token_hash = offeredLeaseHash;
       patch.lease_expires_at = new Date(Date.now() + LEASE_MS).toISOString();
       write = true;
     }

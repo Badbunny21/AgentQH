@@ -82,8 +82,8 @@ The Postgres table stays the queue.
 | Unique assignment id | `agent_commands.id` uuid |
 | Create idempotency | Unique `(agent_id, client_key)`. The same key with different text returns 409 `idempotency_conflict`. |
 | One claimer | `claim_pending_commands` updates `pending` rows with `FOR UPDATE SKIP LOCKED`. |
-| Exclusive work | `lease_token` and `lease_expires_at` (5 minutes). The token is returned only to the claim, resume, or replay that just received it. `open` does not include it. |
-| Lease renewal | Report kind `lease` with the token. A wrong token returns 409 `lease_held`. |
+| Exclusive work | `lease_token_hash` and `lease_expires_at` (5 minutes). The token is returned once, in the poll response, to the claim, resume, or replay that just received it. Only its SHA-256 is stored. `open` does not include it, and `agent-commands-create` strips the hash from what it returns to the user. |
+| Lease renewal | Report kind `lease` with the token. AgentHQ hashes it and compares hashes. A wrong token returns 409 `lease_held`. |
 | Crash after claim, before any submit | Expired lease with no `submit_started_at` returns the row to `pending`. |
 | Crash after the runtime accepted the run | `external_run_id` is stored. An expired lease is resumed for reading. The connector does not call `POST /v1/runs` again. |
 | Submit response lost | For 10 minutes the row waits, because the request may still be open. Then one replay is offered. A runtime that does not document idempotent create must report `unknown_outcome` and must not submit again. Hermes may repeat the same `Idempotency-Key` once. A second lost response becomes `needs_review` and is not queued again. |
@@ -272,7 +272,7 @@ That live run did not happen. Hermes was not installed on this Mac, on purpose, 
 
 - No statement was sent to `bucmsetslcfmgbqwvilb`.
 - No Supabase staging project was created, and no paid plan was purchased.
-- `agent-key-issue`, `agent-commands-create`, `agent-commands-poll`, `agent-report`, and `agent-receipt` were not deployed. Their source matches the migrated columns (`lease_token`, `external_run_id`, `submit_started_at`, `replay_offered_at`, `failure_class`, `work_receipts`, `claim_pending_commands`). Deploying them before the migration would fail. That compatibility was not proven over HTTP.
+- `agent-key-issue`, `agent-commands-create`, `agent-commands-poll`, `agent-report`, and `agent-receipt` were not deployed. Their source matches the migrated columns (`lease_token_hash`, `external_run_id`, `submit_started_at`, `replay_offered_at`, `failure_class`, `work_receipts`, `claim_pending_commands`). Deploying them before the migration would fail. That compatibility was not proven over HTTP.
 - No Hostinger process was inspected. Version, bind address, idempotency durability, Telegram health, and a real assignment are unknown.
 - Connector restart, network loss, duplicate polling, expired leases, duplicate results, unknown outcomes, runtime failure, cancellation, and revoked keys were not run against staging or Hermes. The in-memory suite covers those control paths and labels emulator output. Those passes are not a live run.
 
@@ -304,7 +304,7 @@ Apply the migration before deploying the five functions. Then issue a key for on
 
 If a staging apply fails before any real assignment is stored, delete that free project and start again. If a later production apply had to be reversed, drop `agents_workspace_org_guard` and `agent_commands_workspace_org_guard`, drop `organization_agent_directory`, drop `assignment_costs`, `assignment_usage`, `work_receipts`, `client_workspaces`, `organization_members`, and `organizations`, drop the columns added by `20261125160000_execution_reliability.sql`, and restore the previous `agent_reports` kind check. Do not run that rollback against production. Production has not received this migration.
 
-Same-organization viewers can read organization commands, reports, and receipts. Command rows include `lease_token`. Using the token still requires the agent key. Column grants cannot hide the token from viewers while leaving `select *` working for the owner, because both use the `authenticated` role. That gap remains.
+Same-organization viewers can read organization commands, reports, and receipts. Command rows no longer hold a lease token. They hold `lease_token_hash`, the SHA-256 of a random 64-hex-character token (244 random bits from the database claim, 256 from a resume or replay), which cannot be turned back into the token. `claim_pending_commands` returns a fixed column list with the token to the service-role caller and does not return the row. This was changed on 28 November 2026, before the migration was applied to any hosted project.
 
 ### Acceptance
 

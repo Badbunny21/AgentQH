@@ -7,7 +7,9 @@
 
 alter table public.agent_commands
   add column if not exists claimed_at timestamptz,
-  add column if not exists lease_token text,
+  -- SHA-256 of the lease token. The token itself is never stored, so a user,
+  -- an organization member, or a database reader cannot recover it from this row.
+  add column if not exists lease_token_hash text,
   add column if not exists lease_expires_at timestamptz,
   add column if not exists expires_at timestamptz,
   add column if not exists submit_started_at timestamptz,
@@ -91,16 +93,29 @@ create trigger agent_reports_assign_sequence
 
 -- ─── Atomic claim ────────────────────────────────────────────────────────
 
-create or replace function public.claim_pending_commands(
+-- Returns the lease token once, to the service-role caller that made the claim.
+-- Only its SHA-256 is written to the row. The result is a fixed column list
+-- rather than the whole row, so a claim cannot leak columns added later.
+drop function if exists public.claim_pending_commands(uuid, integer, timestamptz);
+create function public.claim_pending_commands(
   p_agent_id uuid,
   p_limit integer,
   p_lease_until timestamptz
 )
-returns setof public.agent_commands
+returns table (
+  id uuid,
+  command text,
+  status text,
+  created_at timestamptz,
+  external_run_id text,
+  submit_started_at timestamptz,
+  lease_token text
+)
 language plpgsql
 security definer
 set search_path = public
 as $$
+#variable_conflict use_column
 begin
   if p_limit is null or p_limit < 1 or p_limit > 10 then
     raise exception 'invalid_limit';
@@ -111,25 +126,34 @@ begin
 
   return query
   with picked as (
-    select id
-    from public.agent_commands
-    where agent_id = p_agent_id
-      and status = 'pending'
-      and (expires_at is null or expires_at > now())
-    order by created_at
+    select
+      pending.id,
+      replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') as token
+    from public.agent_commands as pending
+    where pending.agent_id = p_agent_id
+      and pending.status = 'pending'
+      and (pending.expires_at is null or pending.expires_at > now())
+    order by pending.created_at
     for update skip locked
     limit p_limit
   )
-  update public.agent_commands as command
+  update public.agent_commands as claimed
   set status = 'claimed',
-      claimed_at = coalesce(command.claimed_at, now()),
-      lease_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
+      claimed_at = coalesce(claimed.claimed_at, now()),
+      lease_token_hash = encode(sha256(convert_to(picked.token, 'UTF8')), 'hex'),
       lease_expires_at = p_lease_until,
       updated_at = now()
   from picked
-  where command.id = picked.id
-    and command.status = 'pending'
-  returning command.*;
+  where claimed.id = picked.id
+    and claimed.status = 'pending'
+  returning
+    claimed.id,
+    claimed.command,
+    claimed.status,
+    claimed.created_at,
+    claimed.external_run_id,
+    claimed.submit_started_at,
+    picked.token;
 end;
 $$;
 

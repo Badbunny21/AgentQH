@@ -294,17 +294,38 @@ select public.isolation_denied(
 );
 select set_config('request.jwt.claim.role', 'service_role', false);
 select set_config('request.jwt.claims', '{"role":"service_role"}', false);
-select public.isolation_ok(
-  'service_role_claims_one',
-  (select count(*) from public.claim_pending_commands('40000000-0000-4000-8000-000000000001', 1, now() + interval '5 minutes')) = 1
-);
+do $$
+declare
+  claimed record;
+  claimed_count int := 0;
+  stored text;
+begin
+  for claimed in
+    select * from public.claim_pending_commands('40000000-0000-4000-8000-000000000001', 1, now() + interval '5 minutes')
+  loop
+    claimed_count := claimed_count + 1;
+    select lease_token_hash into stored from public.agent_commands where id = claimed.id;
+    perform public.isolation_ok(
+      'claim_returns_token_and_stores_only_its_hash',
+      claimed.lease_token ~ '^[0-9a-f]{64}$'
+        and stored = encode(sha256(convert_to(claimed.lease_token, 'UTF8')), 'hex')
+        and stored is distinct from claimed.lease_token
+    );
+  end loop;
+  perform public.isolation_ok('service_role_claims_one', claimed_count = 1);
+end $$;
 select public.isolation_ok(
   'second_claim_is_empty',
   (select count(*) from public.claim_pending_commands('40000000-0000-4000-8000-000000000001', 1, now() + interval '5 minutes')) = 0
 );
 select public.isolation_ok(
   'claimed_row_has_lease',
-  (select status = 'claimed' and lease_token is not null and length(lease_token) > 20 from public.agent_commands where id = '20000000-0000-4000-8000-000000000004')
+  (select status = 'claimed' and lease_token_hash ~ '^[0-9a-f]{64}$' from public.agent_commands where id = '20000000-0000-4000-8000-000000000004')
+);
+select public.isolation_ok(
+  'no_plaintext_lease_column',
+  (select count(*) from information_schema.columns
+   where table_schema = 'public' and table_name = 'agent_commands' and column_name = 'lease_token') = 0
 );
 update public.agents set api_key_hash = null where id = '40000000-0000-4000-8000-000000000001';
 select public.isolation_ok(
