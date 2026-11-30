@@ -312,6 +312,64 @@ export function assignmentRequestsDuplicateInvoiceControl(assignmentText: string
   return typeof assignmentText === 'string' && assignmentText.includes(CONTROL_MARKER);
 }
 
+/** Rows from the markdown register in an assignment. Null when a data row is unreadable. */
+export function parseAssignmentInvoiceRegister(assignmentText: string): InvoiceRow[] | null {
+  if (!assignmentRequestsDuplicateInvoiceControl(assignmentText)) return null;
+  const rows: InvoiceRow[] = [];
+  for (const line of assignmentText.split('\n')) {
+    const match = /^\|\s*(INV-\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+\.\d{2})\s*\|$/.exec(line.trim());
+    if (!match) continue;
+    const cents = parseMoneyToCents(match[3]);
+    if (cents === null) return null;
+    rows.push({ invoice: match[1], vendor: match[2].trim(), amountCents: cents });
+  }
+  return rows;
+}
+
+/** True only when the assignment register is the pinned competition dataset, in order. */
+export function assignmentRegisterMatchesCanonical(assignmentText: string): boolean {
+  const parsed = parseAssignmentInvoiceRegister(assignmentText);
+  if (!parsed || parsed.length !== SYNTHETIC_INVOICE_ROWS.length) return false;
+  return parsed.every((row, index) => {
+    const source = SYNTHETIC_INVOICE_ROWS[index];
+    return row.invoice === source.invoice && row.vendor === source.vendor && row.amountCents === source.amountCents;
+  });
+}
+
+/**
+ * The marker was present, but the embedded register is not the pinned dataset.
+ * The agent result is not scored. Status stays unavailable, never passed.
+ */
+export function sourceRegisterIntegrityResult(evaluatedAt: string): ControlResult {
+  return {
+    controlId: CONTROL_ID,
+    controlVersion: CONTROL_VERSION,
+    status: 'unavailable',
+    evaluatedAt,
+    source: {
+      kind: 'synthetic_dataset',
+      datasetId: 'competition_duplicate_invoices_v1',
+      rowCount: SYNTHETIC_INVOICE_ROWS.length,
+      fingerprint: fingerprintRows(SYNTHETIC_INVOICE_ROWS),
+    },
+    expected: null,
+    reported: null,
+    checks: [{
+      id: 'source_integrity',
+      label: 'Source dataset',
+      outcome: 'unavailable',
+      expected: 'competition_duplicate_invoices_v1',
+      reported: 'mismatch',
+      detail: 'The assignment register does not match the pinned source dataset, so the reported figures were not scored.',
+    }],
+    discrepancies: ['Source dataset integrity check failed.'],
+    reviewRequired: true,
+    demonstrationFixture: false,
+    note: 'This control checks the listed financial fields only. A passed result does not prove the rest of the agent\'s work is correct. Validation status: unavailable.',
+    parseError: 'source_integrity',
+  };
+}
+
 export function buildDuplicateInvoiceAssignmentText(): string {
   const lines = [
     'Review the following invoice register and report duplicate invoices.',

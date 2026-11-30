@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assignmentRegisterMatchesCanonical,
   buildDuplicateInvoiceAssignmentText,
   computeExpectedFromSource,
   CONTROL_MARKER,
@@ -8,6 +9,7 @@ import {
   evaluateDuplicateInvoice,
   formatUsdFromCents,
   incorrectDuplicateInvoiceFixture,
+  parseAssignmentInvoiceRegister,
   SYNTHETIC_INVOICE_ROWS,
 } from '../supabase/functions/_shared/controls/duplicateInvoice.ts';
 import { buildWorkReceipt } from '../supabase/functions/_shared/executionContract.ts';
@@ -169,4 +171,98 @@ test('assignments without the control marker stay not evaluated', () => {
   if (!built.ok) return;
   assert.equal(built.receipt.controls.status, 'not_evaluated');
   assert.deepEqual(built.receipt.controls.results, []);
+});
+
+const AUTHORIZED_REGISTER = [
+  ['INV-1001', 'Atlas Supplies', 45000],
+  ['INV-1002', 'Nova Consulting', 120000],
+  ['INV-1003', 'Pacific Office', 32000],
+  ['INV-1004', 'Vertex Systems', 85000],
+  ['INV-1002', 'Nova Consulting', 120000],
+  ['INV-1005', 'Horizon Media', 25000],
+  ['INV-1006', 'Clearstone Services', 60000],
+  ['INV-1007', 'Apex Software', 18000],
+  ['INV-1005', 'Horizon Media', 25000],
+  ['INV-1008', 'Westline Logistics', 74000],
+];
+
+test('the pinned register matches the authorized source dataset and its own assignment text', () => {
+  assert.deepEqual(
+    SYNTHETIC_INVOICE_ROWS.map(row => [row.invoice, row.vendor, row.amountCents]),
+    AUTHORIZED_REGISTER,
+  );
+  const assignment = buildDuplicateInvoiceAssignmentText();
+  assert.equal(assignmentRegisterMatchesCanonical(assignment), true);
+  assert.deepEqual(
+    parseAssignmentInvoiceRegister(assignment).map(row => [row.invoice, row.vendor, row.amountCents]),
+    AUTHORIZED_REGISTER,
+  );
+
+  const seen = new Map();
+  let total = 0;
+  let duplicateCents = 0;
+  const duplicateIds = [];
+  for (const [invoice, vendor, cents] of AUTHORIZED_REGISTER) {
+    total += cents;
+    const key = `${invoice}|${vendor}|${cents}`;
+    if (seen.has(key)) {
+      duplicateCents += cents;
+      if (!duplicateIds.includes(invoice)) duplicateIds.push(invoice);
+    } else {
+      seen.set(key, true);
+    }
+  }
+  duplicateIds.sort();
+  const expected = computeExpectedFromSource(SYNTHETIC_INVOICE_ROWS);
+  assert.equal(expected.totalEntries, 10);
+  assert.equal(expected.uniqueInvoices, seen.size);
+  assert.deepEqual(expected.duplicateInvoiceIds, duplicateIds);
+  assert.equal(expected.totalRecordedExpensesCents, total);
+  assert.equal(expected.potentialDuplicateExpensesCents, duplicateCents);
+  assert.equal(expected.adjustedExpensesCents, total - duplicateCents);
+  assert.equal(total, 604000);
+  assert.equal(duplicateCents, 145000);
+  assert.equal(expected.adjustedExpensesCents, 459000);
+});
+
+test('a different register is not scored, even when the agent returns the canonical answer', () => {
+  const command = {
+    id: '33333333-3333-4333-8333-3333333333c3',
+    command: [
+      CONTROL_MARKER,
+      '| Invoice | Vendor | Amount |',
+      '| INV-9 | Other Vendor | 1.00 |',
+    ].join('\n'),
+    status: 'done',
+    user_id: 'user-1',
+    agent_id: 'agent-1',
+    result: JSON.stringify(correctDuplicateInvoiceFixture()),
+    created_at: '2026-11-29T19:50:00Z',
+    completed_at: '2026-11-29T19:59:00Z',
+  };
+  const built = buildWorkReceipt({
+    recordedAt: '2026-11-29T20:00:00Z',
+    command,
+    agent: { id: 'agent-1', name: 'Ledger' },
+    reports: [{
+      id: 'r1',
+      command_id: command.id,
+      agent_id: 'agent-1',
+      kind: 'result',
+      sequence: 1,
+      message: command.result,
+      source: 'runtime_reported',
+      recorded_at: '2026-11-29T19:59:00Z',
+      step: { runtime: 'hermes' },
+    }],
+  });
+  assert.equal(built.ok, true);
+  if (!built.ok) return;
+  assert.equal(built.receipt.assignment.status, 'done');
+  assert.equal(built.receipt.controls.status, 'unavailable');
+  assert.equal(built.receipt.controls.results[0].parseError, 'source_integrity');
+  assert.equal(built.receipt.controls.results[0].expected, null);
+  assert.equal(built.receipt.controls.results[0].source.datasetId, 'competition_duplicate_invoices_v1');
+  assert.equal(built.receipt.controls.results[0].source.rowCount, 10);
+  assert.match(built.receipt.text, /Business validation: unavailable/);
 });

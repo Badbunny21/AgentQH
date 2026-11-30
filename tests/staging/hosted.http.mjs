@@ -21,6 +21,14 @@
 // reported by shape only.
 
 import { randomUUID } from 'node:crypto';
+import {
+  CONTROL_MARKER,
+  buildDuplicateInvoiceAssignmentText,
+  computeExpectedFromSource,
+  correctDuplicateInvoiceFixture,
+  incorrectDuplicateInvoiceFixture,
+  SYNTHETIC_INVOICE_ROWS,
+} from '../../supabase/functions/_shared/controls/duplicateInvoice.ts';
 import { anonKey, asAgent, asAnon, asUser, check, createSyntheticUser, fn, http, run, sha256Hex } from './lib.mjs';
 
 const SYNTHETIC_LABEL = 'Synthetic staging HTTP check. No agent runtime was contacted.';
@@ -133,27 +141,31 @@ await run(async () => {
   const raceId = raceCreate.data?.command?.id;
   const race = await Promise.all([1, 2, 3, 4].map(() => http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} })));
   const raceClaims = race.reduce((count, response) => count + (response.data?.commands ?? []).filter(item => item.id === raceId).length, 0);
+  const raceLease = race.flatMap(response => response.data?.commands ?? []).find(item => item.id === raceId)?.lease_token ?? '';
   check('claim: four overlapping polls produce exactly one claim', raceClaims === 1, `claims ${raceClaims}, statuses ${race.map(r => r.status).join(',')}`);
+  check('claim: the single race winner receives a lease token', /^[0-9a-f]{64}$/.test(raceLease));
 
   // ── agent-report ─────────────────────────────────────────────────────────
   const reportNoKey = await http('POST', fn('agent-report'), { headers: asAnon(), body: { commandId, kind: 'ack' } });
   check('report: no agent key is rejected', reportNoKey.status === 401, `HTTP ${reportNoKey.status}`);
   const spoofedSource = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'ack', source: 'platform_observed' } });
   check('report: a connector cannot label an event platform_observed', spoofedSource.status === 400, `HTTP ${spoofedSource.status}`);
-  const ack = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'ack', clientKey: `ack:${commandId}`, source: 'connector_observed', message: SYNTHETIC_LABEL, schemaVersion: 1 } });
+  const missingLease = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'ack', clientKey: `ack-nolease:${commandId}`, source: 'connector_observed' } });
+  check('lease: a command report without the lease token is refused', missingLease.status === 400 && missingLease.data?.error === 'lease_token_required', `HTTP ${missingLease.status} ${missingLease.data?.error ?? ''}`);
+  const ack = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'ack', leaseToken, clientKey: `ack:${commandId}`, source: 'connector_observed', message: SYNTHETIC_LABEL, schemaVersion: 1 } });
   check('report: ack is accepted', ack.status === 200 && ack.data?.ok === true, `HTTP ${ack.status}`);
   const wrongLease = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'lease', leaseToken: 'f'.repeat(64), clientKey: `lease-wrong:${commandId}` } });
   check('lease: renewal with a wrong token is refused', wrongLease.status === 409 && wrongLease.data?.error === 'lease_held', `HTTP ${wrongLease.status}`);
   const rightLease = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'lease', leaseToken, clientKey: `lease-ok:${commandId}` } });
   check('lease: renewal with the issued token is accepted', rightLease.status === 200, `HTTP ${rightLease.status}`);
-  const progress = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'progress', progress: 50, clientKey: `progress:${commandId}`, source: 'connector_observed', message: SYNTHETIC_LABEL, step: { runtime: 'synthetic-http-check', api_key: 'sk-shouldberedacted1234567890', reasoning: 'must be dropped' } } });
+  const progress = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'progress', leaseToken, progress: 50, clientKey: `progress:${commandId}`, source: 'connector_observed', message: SYNTHETIC_LABEL, step: { runtime: 'synthetic-http-check', api_key: 'sk-shouldberedacted1234567890', reasoning: 'must be dropped' } } });
   check('report: progress is accepted', progress.status === 200, `HTTP ${progress.status}`);
-  const resultBody = { commandId, kind: 'result', clientKey: `result:${commandId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} This text is not agent output.` };
+  const resultBody = { commandId, kind: 'result', leaseToken, clientKey: `result:${commandId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} This text is not agent output.` };
   const result = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: resultBody });
   check('report: result is accepted and a receipt comes back', result.status === 200 && result.data?.receipt != null, `HTTP ${result.status}`);
   const duplicateResult = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: resultBody });
   check('report: a duplicate result is deduplicated', duplicateResult.status === 200 && duplicateResult.data?.deduplicated === true, `HTTP ${duplicateResult.status}`);
-  const lateReport = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'progress', clientKey: `late:${commandId}` } });
+  const lateReport = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId, kind: 'progress', leaseToken, clientKey: `late:${commandId}` } });
   check('report: a closed assignment rejects later reports', lateReport.status === 409 && lateReport.data?.error === 'command_already_closed', `HTTP ${lateReport.status}`);
 
   const events = await http('GET', `/rest/v1/agent_reports?command_id=eq.${commandId}&select=kind,sequence,source,step,message&order=sequence.asc`, { headers: asUser(userA.jwt) });
@@ -185,7 +197,7 @@ await run(async () => {
   check('receipt: an unfinished assignment has no receipt, and none is invented', receiptPending.status === 200 && receiptPending.data?.availability === 'unavailable' && receiptPending.data?.receipt === null, `HTTP ${receiptPending.status}`);
 
   // ── Failure, unknown outcome, and cancellation ───────────────────────────
-  const failure = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: raceId, kind: 'error', failureClass: 'terminal', clientKey: `error:${raceId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} Simulated execution failure.` } });
+  const failure = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: raceId, kind: 'error', leaseToken: raceLease, failureClass: 'terminal', clientKey: `error:${raceId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} Simulated execution failure.` } });
   const failedRow = await http('GET', `/rest/v1/agent_commands?id=eq.${raceId}&select=status,failure_class`, { headers: asUser(userA.jwt) });
   check('failure: a terminal error closes the assignment as failed', failure.status === 200 && failedRow.data?.[0]?.status === 'failed' && failedRow.data?.[0]?.failure_class === 'terminal', `HTTP ${failure.status}`);
   const failedReceipt = await http('POST', fn('agent-receipt'), { headers: asUser(userA.jwt), body: { commandId: raceId } });
@@ -193,8 +205,9 @@ await run(async () => {
 
   const unknownCreate = await http('POST', fn('agent-commands-create'), { headers: asUser(userA.jwt), body: { agentId, command: `${SYNTHETIC_LABEL} Assignment three (unknown outcome).` } });
   const unknownId = unknownCreate.data?.command?.id;
-  await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
-  const unknown = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: unknownId, kind: 'error', failureClass: 'unknown_outcome', clientKey: `unknown:${unknownId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} Simulated lost submit.` } });
+  const unknownPoll = await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
+  const unknownLease = (unknownPoll.data?.commands ?? []).find(item => item.id === unknownId)?.lease_token ?? '';
+  const unknown = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: unknownId, kind: 'error', leaseToken: unknownLease, failureClass: 'unknown_outcome', clientKey: `unknown:${unknownId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} Simulated lost submit.` } });
   const unknownRow = await http('GET', `/rest/v1/agent_commands?id=eq.${unknownId}&select=status,failure_class`, { headers: asUser(userA.jwt) });
   check('unknown outcome: goes to needs_review, not failed and not back to pending', unknown.status === 200 && unknownRow.data?.[0]?.status === 'needs_review' && unknownRow.data?.[0]?.failure_class === 'unknown_outcome', `status ${unknownRow.data?.[0]?.status}`);
   const afterUnknown = await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
@@ -202,20 +215,71 @@ await run(async () => {
 
   const cancelCreate = await http('POST', fn('agent-commands-create'), { headers: asUser(userA.jwt), body: { agentId, command: `${SYNTHETIC_LABEL} Assignment four (cancellation).` } });
   const cancelId = cancelCreate.data?.command?.id;
-  await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
-  const earlyConfirm = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: cancelId, kind: 'cancel_confirmed', clientKey: `cancel-early:${cancelId}` } });
+  const cancelPoll = await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
+  const cancelLease = (cancelPoll.data?.commands ?? []).find(item => item.id === cancelId)?.lease_token ?? '';
+  const earlyConfirm = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: cancelId, kind: 'cancel_confirmed', leaseToken: cancelLease, clientKey: `cancel-early:${cancelId}` } });
   check('cancel: a connector cannot confirm a cancellation nobody requested', earlyConfirm.status === 409 && earlyConfirm.data?.error === 'cancel_not_requested', `HTTP ${earlyConfirm.status}`);
   const foreignCancel = await http('PATCH', `/rest/v1/agent_commands?id=eq.${cancelId}`, { headers: { ...asUser(userB.jwt), Prefer: 'return=representation' }, body: { status: 'cancelled' } });
   check('cancel: another user cannot cancel this assignment', foreignCancel.status >= 400 || (Array.isArray(foreignCancel.data) && foreignCancel.data.length === 0), `HTTP ${foreignCancel.status}`);
   const ownerCancel = await http('PATCH', `/rest/v1/agent_commands?id=eq.${cancelId}`, { headers: { ...asUser(userA.jwt), Prefer: 'return=representation' }, body: { status: 'cancelled' } });
   check('cancel: the owner cancels an open assignment', ownerCancel.status === 200 && ownerCancel.data?.[0]?.status === 'cancelled', `HTTP ${ownerCancel.status}`);
-  const cancelPoll = await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
-  check('cancel: the next poll lists the cancellation for the connector', (cancelPoll.data?.cancellations ?? []).some(item => item.id === cancelId));
+  const cancelNotice = await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
+  check('cancel: the next poll lists the cancellation for the connector', (cancelNotice.data?.cancellations ?? []).some(item => item.id === cancelId));
   const beforeConfirm = await http('GET', `/rest/v1/agent_commands?id=eq.${cancelId}&select=cancel_confirmed_at`, { headers: asUser(userA.jwt) });
   check('cancel: a user cancel alone is not recorded as runtime confirmation', beforeConfirm.data?.[0]?.cancel_confirmed_at === null);
-  const confirm = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: cancelId, kind: 'cancel_confirmed', clientKey: `cancel:${cancelId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} Simulated runtime cancel confirmation.` } });
+  const confirm = await http('POST', fn('agent-report'), { headers: asAgent(agentKey), body: { commandId: cancelId, kind: 'cancel_confirmed', leaseToken: cancelLease, clientKey: `cancel:${cancelId}`, source: 'connector_observed', message: `${SYNTHETIC_LABEL} Simulated runtime cancel confirmation.` } });
   const afterConfirm = await http('GET', `/rest/v1/agent_commands?id=eq.${cancelId}&select=status,cancel_confirmed_at`, { headers: asUser(userA.jwt) });
   check('cancel: confirmation is recorded once the connector reports it', confirm.status === 200 && afterConfirm.data?.[0]?.status === 'cancelled' && afterConfirm.data?.[0]?.cancel_confirmed_at !== null, `HTTP ${confirm.status}`);
+
+  // ── Financial validation. Synthetic results, not a Hermes run. ───────────
+  const fixedExpected = computeExpectedFromSource(SYNTHETIC_INVOICE_ROWS);
+  async function finishControl(label, command, message) {
+    const created = await http('POST', fn('agent-commands-create'), { headers: asUser(userA.jwt), body: { agentId, command } });
+    const id = created.data?.command?.id;
+    const poll = await http('POST', fn('agent-commands-poll'), { headers: asAgent(agentKey), body: {} });
+    const lease = (poll.data?.commands ?? []).find(item => item.id === id)?.lease_token ?? '';
+    const reported = await http('POST', fn('agent-report'), {
+      headers: asAgent(agentKey),
+      body: { commandId: id, kind: 'result', leaseToken: lease, clientKey: `control:${label}:${id}`, source: 'connector_observed', message },
+    });
+    const stored = await http('POST', fn('agent-receipt'), { headers: asUser(userA.jwt), body: { commandId: id } });
+    return { id, reported, stored, control: stored.data?.receipt?.controls ?? null, execution: stored.data?.receipt?.execution ?? null };
+  }
+  const passed = await finishControl('correct', buildDuplicateInvoiceAssignmentText(), JSON.stringify(correctDuplicateInvoiceFixture()));
+  const passedControl = passed.control?.results?.[0] ?? {};
+  check('validation: a correct synthetic result passes from the fixed register', passed.reported.status === 200 && passed.control?.status === 'passed' && passedControl.demonstrationFixture === false, `HTTP ${passed.reported.status} ${passed.control?.status}`);
+  check('validation: execution completed stays separate from the passed control', passed.stored.data?.receipt?.assignment?.status === 'done' && passed.control?.status === 'passed');
+  check('validation: expected totals are the independent fixed-register calculation', passedControl.expected?.totalRecordedExpensesCents === fixedExpected.totalRecordedExpensesCents && passedControl.source?.datasetId === 'competition_duplicate_invoices_v1' && passedControl.source?.rowCount === SYNTHETIC_INVOICE_ROWS.length);
+  const failed = await finishControl('incorrect', buildDuplicateInvoiceAssignmentText(), JSON.stringify(incorrectDuplicateInvoiceFixture()));
+  check('validation: the labeled incorrect fixture fails while execution is accepted', failed.reported.status === 200 && failed.control?.status === 'failed' && failed.control?.results?.[0]?.demonstrationFixture === false, `HTTP ${failed.reported.status} ${failed.control?.status}`);
+  const malformed = await finishControl('malformed', buildDuplicateInvoiceAssignmentText(), 'not json');
+  check('validation: malformed output cannot pass', malformed.reported.status === 200 && malformed.control?.status !== 'passed' && ['failed', 'unavailable'].includes(malformed.control?.status), malformed.control?.status);
+  const missing = await finishControl('missing', buildDuplicateInvoiceAssignmentText(), JSON.stringify({ totalEntries: fixedExpected.totalEntries }));
+  check('validation: missing financial fields cannot pass', missing.control?.status === 'failed');
+  const modifiedRows = [
+    CONTROL_MARKER,
+    'Unrelated register. Do not use the competition dataset.',
+    '| Invoice | Vendor | Amount |',
+    '| INV-9 | Other Vendor | 1.00 |',
+  ].join('\n');
+  const modifiedAnswer = { totalEntries: 1, uniqueInvoices: 1, duplicateInvoiceIds: [], totalRecordedExpenses: '1.00', potentialDuplicateExpenses: '0.00', adjustedExpenses: '1.00' };
+  const modified = await finishControl('modified', modifiedRows, JSON.stringify(modifiedAnswer));
+  check('validation: a marker plus unrelated invoice rows does not validate those rows', modified.control?.status === 'unavailable' && modified.control?.results?.[0]?.parseError === 'source_integrity' && modified.control?.results?.[0]?.expected == null && modified.stored.data?.receipt?.assignment?.status === 'done', modified.control?.status);
+  const substituted = await finishControl('substituted-canonical-answer', modifiedRows, JSON.stringify(correctDuplicateInvoiceFixture()));
+  check('validation: the canonical answer cannot pass against a different register', substituted.control?.status === 'unavailable' && substituted.control?.results?.[0]?.parseError === 'source_integrity', substituted.control?.status);
+  const unmarked = await finishControl('unmarked', 'Summarize this note. No financial control is requested.', JSON.stringify(correctDuplicateInvoiceFixture()));
+  check('validation: without the control marker the result is not evaluated', unmarked.control?.status === 'not_evaluated' && (unmarked.control?.results ?? []).length === 0, unmarked.control?.status);
+  const forgedControl = await http('POST', '/rest/v1/assignment_controls', {
+    headers: asUser(userA.jwt),
+    body: { command_id: passed.id, user_id: userA.id, agent_id: agentId, control_id: 'duplicate_invoice_v1', control_version: '0.1.0', status: 'passed', review_required: false, document: { status: 'passed' } },
+  });
+  check('validation: the owner cannot write a control result', forgedControl.status >= 400, `HTTP ${forgedControl.status}`);
+  const foreignControl = await http('GET', `/rest/v1/assignment_controls?command_id=eq.${passed.id}&select=id`, { headers: asUser(userB.jwt) });
+  check('validation: another account cannot read the control row', foreignControl.status === 200 && foreignControl.data?.length === 0, `HTTP ${foreignControl.status}`);
+
+  const orgA = await http('POST', '/rest/v1/organizations', { headers: { ...asUser(userA.jwt), Prefer: 'return=representation' }, body: { name: 'Synthetic staging org A' } });
+  const orgB = await http('POST', '/rest/v1/organizations', { headers: { ...asUser(userB.jwt), Prefer: 'return=representation' }, body: { name: 'Synthetic staging org B' } });
+  check('org: a signed-in account cannot create an organization from the client', orgA.status === 403 && orgB.status === 403, `HTTP ${orgA.status}/${orgB.status}`);
 
   // ── Credential rotation and revocation ───────────────────────────────────
   const rotated = await http('POST', fn('agent-key-issue'), { headers: asUser(userA.jwt), body: { agentId } });

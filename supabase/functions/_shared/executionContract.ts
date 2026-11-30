@@ -3,8 +3,10 @@
 
 import { redactUntrustedText, type EventSource, type FailureClass, type ReportKind } from './commandProtocol.ts';
 import {
+  assignmentRegisterMatchesCanonical,
   assignmentRequestsDuplicateInvoiceControl,
   evaluateDuplicateInvoice,
+  sourceRegisterIntegrityResult,
   SYNTHETIC_INVOICE_ROWS,
   type ControlResult,
   type ValidationStatus,
@@ -400,6 +402,10 @@ export interface ReceiptInput {
 function controlsForReceipt(input: ReceiptInput, resultText: string | null): WorkReceipt['controls'] {
   if (!assignmentRequestsDuplicateInvoiceControl(input.command.command)) {
     return { status: 'not_evaluated', reviewRequired: false, results: [] };
+  }
+  if (!assignmentRegisterMatchesCanonical(input.command.command)) {
+    const integrity = sourceRegisterIntegrityResult(input.recordedAt);
+    return { status: integrity.status, reviewRequired: integrity.reviewRequired, results: [integrity] };
   }
   const agentResult = input.controlOptions?.agentResultOverride ?? resultText;
   const result = evaluateDuplicateInvoice(agentResult, {
