@@ -153,3 +153,66 @@ test('the reliability migration keeps the queue in Postgres and isolates organiz
   assert.doesNotMatch(sql, /pgmq|supabase_queues/i);
   assert.doesNotMatch(sql, /service_role['"]?\s*[:=]\s*['"]ey/);
 });
+
+test('negative and fractional token counts stay unavailable and zero stays zero', () => {
+  assert.equal(normalizeUsage({ inputTokens: -5 }).availability, 'unavailable');
+  assert.equal(normalizeUsage({ totalTokens: 1.6 }).availability, 'unavailable');
+  assert.equal(normalizeUsage({ inputTokens: 0, outputTokens: 0 }).inputTokens, 0);
+  assert.equal(normalizeUsage({ inputTokens: 10, outputTokens: 5 }).totalTokens, null);
+  const negative = normalizeCost({
+    availability: 'measured', amount: -1.25, currency: 'USD', provider: 'openai',
+    pricingSource: 'card', recordedAt: '2026-11-25T12:00:00Z',
+  });
+  assert.equal(negative.availability, 'unavailable');
+  assert.equal(normalizeCost({
+    availability: 'measured', amount: '0.41', provider: 'openai',
+    pricingSource: 'card', recordedAt: '2026-11-25T12:00:00Z',
+  }).availability, 'unavailable');
+  const estimated = normalizeCost({
+    availability: 'estimated', amount: '1.25', currency: 'USD', provider: 'openai',
+    pricingSource: 'card', recordedAt: '2026-11-25T12:00:00Z',
+  });
+  assert.equal(estimated.availability, 'estimated');
+  assert.equal(estimated.amount, '1.25');
+});
+
+test('emulator evidence is not hidden by a later runtime, and a later result does not replace the accepted one', () => {
+  const command = {
+    id: '33333333-3333-4333-8333-333333333333', command: 'Mixed', status: 'done',
+    user_id: 'user-1', agent_id: 'agent-1', result: 'Accepted answer',
+  };
+  const built = buildWorkReceipt({
+    recordedAt: '2026-11-28T12:00:00Z',
+    command,
+    agent: { id: 'agent-1', name: 'Hermes' },
+    reports: [
+      {
+        id: 'e1', command_id: command.id, agent_id: 'agent-1', kind: 'progress', sequence: 1,
+        source: 'connector_observed', recorded_at: '2026-11-28T11:00:00Z',
+        step: { runtime: 'development-emulator' },
+      },
+      {
+        id: 'e2', command_id: command.id, agent_id: 'agent-1', kind: 'result', sequence: 2,
+        message: 'Accepted answer', source: 'runtime_reported', recorded_at: '2026-11-28T11:05:00Z',
+        step: { runtime: 'development-emulator', usageRecord: { inputTokens: 10, outputTokens: 5 } },
+      },
+      {
+        id: 'e3', command_id: command.id, agent_id: 'agent-1', kind: 'result', sequence: 3,
+        message: 'Conflicting later answer', source: 'runtime_reported', recorded_at: '2026-11-28T11:06:00Z',
+        step: { runtime: 'hermes', usageRecord: { totalTokens: 99 }, costRecord: { availability: 'measured', amount: -1, currency: 'USD', provider: 'openai', pricingSource: 'card', recordedAt: '2026-11-28T11:06:00Z' } },
+      },
+    ],
+  });
+  assert.equal(built.ok, true);
+  assert.equal(built.receipt.runtime.emulator, true);
+  assert.equal(built.receipt.runtime.mixed, true);
+  assert.equal(built.receipt.runtime.id, null);
+  assert.deepEqual(built.receipt.runtime.ids, ['development-emulator', 'hermes']);
+  assert.equal(built.receipt.provenance.classification, 'development_emulator');
+  assert.match(built.receipt.text, /Not exclusively a live runtime/);
+  assert.match(built.receipt.text, /Not independently verified/);
+  assert.equal(built.receipt.result.text, 'Accepted answer');
+  assert.equal(built.receipt.usage.inputTokens, 10);
+  assert.equal(built.receipt.usage.totalTokens, null);
+  assert.equal(built.receipt.cost.availability, 'unavailable');
+});

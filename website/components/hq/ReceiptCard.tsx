@@ -1,3 +1,5 @@
+import { formatCost, formatUsage } from '@/lib/receiptMetrics';
+
 type Doc = Record<string, unknown>;
 
 function obj(value: unknown): Doc {
@@ -43,9 +45,6 @@ function eventLabel(type: string | null): string {
   return EVENT_LABEL[type] ?? type.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 }
 
-function metric(record: Doc, key: string): string {
-  return record.availability === 'measured' && record[key] !== null && record[key] !== undefined ? String(record[key]) : 'Not reported';
-}
 
 export function ReceiptCard({ document, recordedAt, currentUserId }: { document: Doc; recordedAt: string; currentUserId: string }) {
   const assignment = obj(document.assignment);
@@ -62,7 +61,10 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
   const review = obj(document.humanReview);
   const events = Array.isArray(document.events) ? (document.events as unknown[]).map(obj) : [];
 
-  const simulated = runtime.emulator === true || provenance.classification === 'development_emulator';
+  const runtimeIds = Array.isArray(runtime.ids) ? runtime.ids.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : [];
+  const mixed = runtime.mixed === true || runtimeIds.length > 1;
+  const includesEmulator = runtime.emulator === true || runtimeIds.includes('development-emulator') || provenance.classification === 'development_emulator';
+  const simulated = includesEmulator || mixed;
   const receiptId = str(document.receiptId) ?? '';
   const shortId = receiptId ? `WR-${receiptId.replace(/^wr_/, '').slice(0, 8).toUpperCase()}` : 'Receipt';
   const assignmentText = str(assignment.text) ?? 'Assignment';
@@ -70,7 +72,13 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
   const agentName = str(agent.name);
   const displayTitle = agentName ? `Assignment to ${agentName}` : 'Assignment receipt';
   const assignedBy = requesterId && requesterId === currentUserId ? 'You' : requesterId ? 'Another account member' : 'Not reported';
-  const runtimeLabel = simulated ? 'Development emulator (simulated, no real agent)' : str(runtime.id) ?? 'Not reported';
+  const runtimeLabel = mixed && includesEmulator
+    ? `Mixed evidence (${runtimeIds.join(', ') || 'development emulator and another runtime'}). Not exclusively a live runtime.`
+    : mixed
+      ? `Mixed evidence (${runtimeIds.join(', ')})`
+      : includesEmulator
+        ? 'Development emulator (simulated, no real agent)'
+        : str(runtime.id) ?? 'Not reported';
   const started = str(timing.startedAt);
   const completed = str(timing.completedAt);
   const items = Array.isArray(artifacts.items) ? (artifacts.items as unknown[]).map(obj).map(item => str(item.name)).filter((n): n is string => !!n) : [];
@@ -85,8 +93,8 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
     ['Started', utc(started)],
     ['Completed', utc(completed)],
     ['Execution duration', duration(started, completed)],
-    ['Token usage', metric(usage, 'totalTokens')],
-    ['Operating expense', metric(cost, 'amount')],
+    ['Token usage', formatUsage(usage)],
+    ['Operating expense', formatCost(cost)],
     ['Artifacts', items.length ? items.join(', ') : 'None reported'],
     ['Review status', reviewLabel],
   ];
@@ -97,7 +105,9 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
         <span className="receipt-brand">Agent<span>HQ</span></span>
         <span className="receipt-label">Work receipt</span>
       </header>
-      {simulated ? (
+      {mixed && includesEmulator ? (
+        <p className="receipt-sim"><strong>Mixed evidence.</strong> This assignment includes development-emulator output. A later runtime label does not make it a live-only run.</p>
+      ) : includesEmulator ? (
         <p className="receipt-sim"><strong>Simulated run.</strong> The connector's development emulator produced this result. No real agent ran this assignment.</p>
       ) : null}
       <h3 className="receipt-title">{displayTitle}</h3>

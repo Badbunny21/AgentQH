@@ -29,6 +29,7 @@ function startConnector(agentKey, statePath) {
       AGENT_KEY: agentKey,
       CONNECTOR_STATE: statePath,
       // Explicitly empty: this run must not reach any agent runtime.
+      AGENTHQ_RUNTIME_MODE: 'emulator',
       HERMES_BASE_URL: '',
       HERMES_API_KEY: '',
     },
@@ -100,7 +101,7 @@ await run(async () => {
     const done = await waitForStatus(user, commandId, ['done', 'failed', 'needs_review'], 60_000);
     await connector.stop();
 
-    check('connector announced emulator mode at startup', connector.lines.some(line => line.includes('Connector mode: development emulator. Results are not from a live Hermes agent.')));
+    check('connector announced emulator mode at startup', connector.lines.some(line => line.includes('Connector mode: development emulator (explicit AGENTHQ_RUNTIME_MODE=emulator). Results are not from a live Hermes agent.')));
     check('assignment reached done through the connector', done?.status === 'done', `status ${done?.status}`);
     check('assignment row records the emulator as its runtime', done?.runtime === 'development-emulator', `runtime ${done?.runtime}`);
     check('external run id is an emulator id, not a Hermes run id', typeof done?.external_run_id === 'string' && done.external_run_id.startsWith('emulator:'), String(done?.external_run_id));

@@ -34,6 +34,17 @@ export interface HqClient {
   report(input: ReportInput): Promise<{ ok: boolean; deduplicated?: boolean; error?: string }>;
 }
 
+export interface PendingDelivery {
+  kind: 'result' | 'error' | 'stop' | 'cancel_confirmed';
+  clientKey: string;
+  message: string;
+  source: 'runtime_reported' | 'connector_observed';
+  failureClass?: ReportInput['failureClass'];
+  step: unknown;
+  attempts: number;
+  lastError: string | null;
+}
+
 export interface Flight {
   runId: string | null;
   leaseToken: string | null;
@@ -41,6 +52,7 @@ export interface Flight {
   stopRequested: boolean;
   submitStarted: boolean;
   submitReplays: number;
+  pendingDelivery: PendingDelivery | null;
 }
 
 export interface TickNote {
@@ -60,7 +72,76 @@ export function emptyFlight(leaseToken?: string | null): Flight {
     stopRequested: false,
     submitStarted: false,
     submitReplays: 0,
+    pendingDelivery: null,
   };
+}
+
+const DELIVERY_REVIEW_AFTER = 5;
+const LOST_LEASE = new Set(['lease_held', 'lease_expired', 'lease_required', 'lease_token_required']);
+
+function stageDelivery(flight: Flight, pending: Omit<PendingDelivery, 'attempts' | 'lastError'>): void {
+  if (flight.pendingDelivery) return;
+  flight.pendingDelivery = { ...pending, attempts: 0, lastError: null };
+}
+
+async function flushPending(
+  hq: HqClient,
+  flights: Record<string, Flight>,
+  notes: TickNote[],
+  commandId: string,
+  flight: Flight,
+): Promise<boolean> {
+  const pending = flight.pendingDelivery;
+  if (!pending) return false;
+  let reported: { ok: boolean; deduplicated?: boolean; error?: string };
+  try {
+    reported = await hq.report({
+      commandId,
+      kind: pending.kind,
+      clientKey: pending.clientKey,
+      leaseToken: flight.leaseToken ?? undefined,
+      message: pending.message,
+      source: pending.source,
+      failureClass: pending.failureClass,
+      step: pending.step,
+    });
+  } catch (err) {
+    pending.attempts += 1;
+    pending.lastError = err instanceof Error ? err.message : 'delivery failed';
+    const review = pending.attempts >= DELIVERY_REVIEW_AFTER;
+    notes.push({
+      commandId,
+      event: review ? 'delivery_needs_review' : 'delivery_retry',
+      detail: review
+        ? `Agent HQ has not acknowledged this ${pending.kind} after ${pending.attempts} attempts (${pending.lastError}). The runtime was not run again. The result is still stored locally for review.`
+        : `Agent HQ did not acknowledge this ${pending.kind} (${pending.lastError}). The runtime was not run again.`,
+    });
+    return true;
+  }
+  if (!reported.ok) {
+    pending.attempts += 1;
+    pending.lastError = reported.error ?? 'rejected';
+    const lost = LOST_LEASE.has(pending.lastError);
+    notes.push({
+      commandId,
+      event: lost || pending.attempts >= DELIVERY_REVIEW_AFTER ? 'delivery_needs_review' : 'result_not_accepted',
+      detail: lost
+        ? `Lost lease (${pending.lastError}). The completed ${pending.kind} is still stored locally and the runtime was not run again.`
+        : `Agent HQ rejected this ${pending.kind} (${pending.lastError}). The in-flight record was kept and the runtime was not run again.`,
+    });
+    return true;
+  }
+  delete flights[commandId];
+  const event = pending.kind === 'stop' ? 'runtime_cancelled' : pending.kind;
+  const detail = pending.kind === 'result'
+    ? (reported.deduplicated ? 'Agent HQ already accepted this result.' : 'Agent HQ accepted the result.')
+    : pending.kind === 'cancel_confirmed'
+      ? 'The runtime status is cancelled. Agent HQ accepted the confirmation. The stop response itself was not treated as confirmation.'
+      : pending.kind === 'stop'
+        ? 'Runtime reported cancellation before Agent HQ recorded a user cancellation. Agent HQ accepted the report. The assignment needs review.'
+        : pending.message;
+  notes.push({ commandId, event, detail });
+  return true;
 }
 
 function ackMessage(runtime: AgentRuntime): string {
@@ -187,6 +268,10 @@ async function requestStop(
       return;
     }
   }
+  if (flight.pendingDelivery) {
+    await flushPending(args.hq, flights, notes, commandId, flight);
+    return;
+  }
   if (!flight.runId) return;
   try {
     const event = await args.runtime.read(flight.runId);
@@ -194,8 +279,7 @@ async function requestStop(
       notes.push({ commandId, event: 'awaiting_confirmation', detail: event.type === 'still_running' ? event.message : 'Cancellation is not confirmed.' });
       return;
     }
-    await args.hq.report({
-      commandId,
+    stageDelivery(flight, {
       kind: 'cancel_confirmed',
       clientKey: `cancel-confirmed:${commandId}`,
       message: event.message,
@@ -203,8 +287,7 @@ async function requestStop(
       failureClass: 'cancelled',
       step: { ...stepFor(args.runtime, flight.runId), runtimeStatus: 'cancelled' },
     });
-    delete flights[commandId];
-    notes.push({ commandId, event: 'cancel_confirmed', detail: 'The runtime status is cancelled. The stop response itself was not treated as confirmation.' });
+    await flushPending(args.hq, flights, notes, commandId, flight);
   } catch (err) {
     notes.push({ commandId, event: 'awaiting_confirmation', detail: err instanceof Error ? err.message : 'Cancellation is not confirmed.' });
   }
@@ -218,6 +301,11 @@ async function advance(
 ) {
   const flight = flights[command.id] ?? emptyFlight();
   flights[command.id] = flight;
+  if (flight.pendingDelivery) {
+    if (!(await renewLease(args.hq, flights, notes, command.id, flight))) return;
+    if (flights[command.id]) await flushPending(args.hq, flights, notes, command.id, flights[command.id]);
+    return;
+  }
   if (flight.stopRequested) return;
   if (!(await renewLease(args.hq, flights, notes, command.id, flight))) return;
 
@@ -225,6 +313,7 @@ async function advance(
     commandId: command.id,
     kind: 'ack',
     clientKey: `ack:${command.id}`,
+    leaseToken: flight.leaseToken,
     message: ackMessage(args.runtime),
     source: 'connector_observed',
   });
@@ -244,6 +333,7 @@ async function advance(
         commandId: command.id,
         kind: 'progress',
         clientKey: `submit-intent:${command.id}`,
+        leaseToken: flight.leaseToken,
         message: 'Connector is submitting the assignment.',
         source: 'connector_observed',
         step: stepFor(args.runtime, null, undefined, 'submit_intent'),
@@ -258,6 +348,7 @@ async function advance(
         commandId: command.id,
         kind: 'progress',
         clientKey: `submitted:${command.id}`,
+        leaseToken: flight.leaseToken,
         message: 'Runtime accepted the assignment.',
         source: 'connector_observed',
         step: stepFor(args.runtime, flight.runId, undefined, 'submitted'),
@@ -282,6 +373,7 @@ async function advance(
       commandId: command.id,
       kind: 'progress',
       clientKey: `progress:${command.id}:${bucket}`,
+      leaseToken: flight.leaseToken,
       message: event.message,
       source: 'connector_observed',
       step: stepFor(args.runtime, flight.runId),
@@ -291,34 +383,26 @@ async function advance(
   }
 
   if (event.type === 'result') {
-    await args.hq.report({
-      commandId: command.id,
+    stageDelivery(flight, {
       kind: 'result',
       clientKey: `result:${command.id}`,
       message: event.message,
       source: 'runtime_reported',
       step: stepFor(args.runtime, flight.runId, event.usage, 'result'),
     });
-    delete flights[command.id];
-    notes.push({ commandId: command.id, event: 'result', detail: 'Result reported.' });
+    await flushPending(args.hq, flights, notes, command.id, flight);
     return;
   }
 
   if (event.type === 'cancelled') {
-    await args.hq.report({
-      commandId: command.id,
+    stageDelivery(flight, {
       kind: 'stop',
       clientKey: `stop:${command.id}`,
       message: event.message,
       source: 'runtime_reported',
       step: { ...stepFor(args.runtime, flight.runId), runtimeStatus: 'cancelled' },
     });
-    delete flights[command.id];
-    notes.push({
-      commandId: command.id,
-      event: 'runtime_cancelled',
-      detail: 'Runtime reported cancellation before Agent HQ recorded a user cancellation. The assignment needs review.',
-    });
+    await flushPending(args.hq, flights, notes, command.id, flight);
     return;
   }
 
@@ -327,8 +411,7 @@ async function advance(
     return;
   }
 
-  await args.hq.report({
-    commandId: command.id,
+  stageDelivery(flight, {
     kind: 'error',
     clientKey: `error:${command.id}`,
     message: event.message,
@@ -336,8 +419,7 @@ async function advance(
     failureClass: event.failureClass,
     step: stepFor(args.runtime, flight.runId),
   });
-  delete flights[command.id];
-  notes.push({ commandId: command.id, event: 'error', detail: event.message });
+  await flushPending(args.hq, flights, notes, command.id, flight);
 }
 
 async function renewLease(
@@ -348,16 +430,37 @@ async function renewLease(
   flight: Flight,
 ): Promise<boolean> {
   if (!flight.leaseToken) return true;
-  const renewed = await hq.report({
-    commandId,
-    kind: 'lease',
-    clientKey: `lease:${commandId}:${Math.floor(Date.now() / 30000)}`,
-    leaseToken: flight.leaseToken,
-    source: 'connector_observed',
-    message: 'Lease renewed.',
-  });
+  let renewed: { ok: boolean; error?: string };
+  try {
+    renewed = await hq.report({
+      commandId,
+      kind: 'lease',
+      clientKey: `lease:${commandId}:${Math.floor(Date.now() / 30000)}`,
+      leaseToken: flight.leaseToken,
+      source: 'connector_observed',
+      message: 'Lease renewed.',
+    });
+  } catch (err) {
+    if (flight.pendingDelivery) {
+      notes.push({
+        commandId,
+        event: 'delivery_retry',
+        detail: `Lease renewal did not reach Agent HQ (${err instanceof Error ? err.message : 'network error'}). The stored result was not executed again.`,
+      });
+      return false;
+    }
+    throw err;
+  }
   if (renewed.ok || renewed.error === 'invalid_kind') return true;
-  if (renewed.error === 'lease_held') {
+  if (renewed.error === 'lease_held' || renewed.error === 'lease_expired' || renewed.error === 'lease_required') {
+    if (flight.pendingDelivery) {
+      notes.push({
+        commandId,
+        event: 'delivery_needs_review',
+        detail: `Lost lease (${renewed.error}) with a completed result still stored locally. The runtime was not run again.`,
+      });
+      return false;
+    }
     delete flights[commandId];
     notes.push({ commandId, event: 'lost_lease', detail: 'Another connector holds the lease. This one stopped.' });
     return false;
@@ -385,8 +488,7 @@ async function onSubmitError(
     return;
   }
   const failureClass = err instanceof RuntimeRequestError && (err.status === 401 || err.status === 403) ? 'auth' : 'terminal';
-  await args.hq.report({
-    commandId,
+  stageDelivery(flight, {
     kind: 'error',
     clientKey: `error:${commandId}`,
     message,
@@ -394,8 +496,7 @@ async function onSubmitError(
     failureClass,
     step: stepFor(args.runtime, flight.runId),
   });
-  delete flights[commandId];
-  notes.push({ commandId, event: 'error', detail: message });
+  await flushPending(args.hq, flights, notes, commandId, flight);
 }
 
 async function onReadError(
@@ -424,8 +525,7 @@ async function reportUnknown(
   flight: Flight,
   message: string,
 ) {
-  await args.hq.report({
-    commandId,
+  stageDelivery(flight, {
     kind: 'error',
     clientKey: `unknown:${commandId}`,
     message,
@@ -433,6 +533,6 @@ async function reportUnknown(
     failureClass: 'unknown_outcome',
     step: stepFor(args.runtime, flight.runId),
   });
-  delete flights[commandId];
-  notes.push({ commandId, event: 'unknown_outcome', detail: message });
+  const kept = await flushPending(args.hq, flights, notes, commandId, flight);
+  if (!kept) notes.push({ commandId, event: 'unknown_outcome', detail: message });
 }

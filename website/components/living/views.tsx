@@ -522,7 +522,7 @@ export function ConnectView({
                 <p>Environment names, not values: <code>AGENT_HQ_URL</code>, <code>AGENT_HQ_ANON_KEY</code>, <code>AGENT_KEY</code>, <code>HERMES_BASE_URL</code>, <code>HERMES_API_KEY</code>.</p>
                 <p>The anon key is the public project key. The service-role key does not belong in the connector. Hermes uses <code>API_SERVER_ENABLED</code> and <code>API_SERVER_KEY</code> on its own side. The documented local listener is 127.0.0.1 port 8642.</p>
                 <p>This path does not call Telegram, does not replace an existing Telegram webhook, and does not require Telegram Premium.</p>
-                <p>If Hermes is not configured, the connector stays on a development emulator. Emulator text is not a live agent. A stop request returns “stopping”. That is not confirmation.</p>
+                <p>Set <code>AGENTHQ_RUNTIME_MODE=emulator</code> for the labeled development emulator, or <code>AGENTHQ_RUNTIME_MODE=hermes</code> with both Hermes values. Empty Hermes settings do not select the emulator. Emulator text is not a live agent. A stop request returns “stopping”. That is not confirmation.</p>
               </details>
               <div className="lv-actions"><button type="button" className="lv-primary" onClick={() => onStep(6)}>Continue</button></div>
             </>

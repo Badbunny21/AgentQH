@@ -26,8 +26,11 @@ test('profile failure yields retry state, never incomplete-onboarding guess',asy
   await h.load(session('a'));assert.equal(states.at(-1).profileError,true);
   assert.equal(states.at(-1).isLoading,false);
 });
-test('Home keeps truthful task total, no all-time Done today metric',()=>{
+test('Home keeps truthful counts from real arrays, no all-time Done today metric',()=>{
+  // Updated for the approved Paper redesign (PR #27): Home now reports agent-centric
+  // StatBlocks. The numbers must still come from real arrays, never a fake metric.
   const src=readFileSync(new URL('../src/screens/DashboardScreen.tsx',import.meta.url),'utf8');
   assert.ok(!src.includes('Done today'));
-  assert.ok(src.includes('value={visibleTasks.length} label="Tasks"'));
+  assert.ok(src.includes('value={visibleAgents.length} label="Agents"'));
+  assert.ok(src.includes('countNeedsAttention(visibleTasks)'));
 });

@@ -8,7 +8,7 @@ The official API used here is the Hermes API server runs interface:
 - `GET /v1/runs/{run_id}`
 - `POST /v1/runs/{run_id}/stop` (returns `stopping`, which is not confirmation)
 
-Documented listener: `http://127.0.0.1:8642`. Enable it in the Hermes environment with `API_SERVER_ENABLED=true` and an `API_SERVER_KEY`, then start `hermes gateway`. Leave `API_SERVER_HOST` at its default, `127.0.0.1`. Checked against the Hermes API server guide and the v0.23.4 source on 25 November 2026. `POST /v1/runs` accepts `input`, `session_id`, and `Idempotency-Key`. In that source, an identical retry returns the original `run_id` with `Idempotency-Replayed: true` when the idempotency store is durable, and a different payload returns 409 `idempotency_key_conflict`. `POST /v1/runs/{id}/stop` returns `stopping`, and the run later settles as `cancelled`. The connector does not replay a lost submit unless the running gateway's `GET /v1/capabilities` reports `features.runs_idempotency.supported` and `durable` as true. No Hermes binary was available in this workspace, and the Hostinger process has not been probed, so the default mode here remains the development emulator.
+Documented listener: `http://127.0.0.1:8642`. Enable it in the Hermes environment with `API_SERVER_ENABLED=true` and an `API_SERVER_KEY`, then start `hermes gateway`. Leave `API_SERVER_HOST` at its default, `127.0.0.1`. Checked against the Hermes API server guide and the v0.23.4 source on 25 November 2026. `POST /v1/runs` accepts `input`, `session_id`, and `Idempotency-Key`. In that source, an identical retry returns the original `run_id` with `Idempotency-Replayed: true` when the idempotency store is durable, and a different payload returns 409 `idempotency_key_conflict`. `POST /v1/runs/{id}/stop` returns `stopping`, and the run later settles as `cancelled`. The connector does not replay a lost submit unless the running gateway's `GET /v1/capabilities` reports `features.runs_idempotency.supported` and `durable` as true. No Hermes binary was available in this workspace, and the Hostinger process has not been probed. The connector does not choose the development emulator unless `AGENTHQ_RUNTIME_MODE=emulator` is set. An unreachable Hermes process stops startup.
 
 ## Setup
 
@@ -17,7 +17,7 @@ Documented listener: `http://127.0.0.1:8642`. Enable it in the Hermes environmen
 3. Set `AGENT_HQ_URL` to `https://YOUR_PROJECT.supabase.co/functions/v1`.
 4. Set `AGENT_HQ_ANON_KEY` to the same public anon key the mobile app uses. Do not put the service-role key here.
 5. Set `AGENT_KEY` to the key from step 1.
-6. Leave `HERMES_BASE_URL` and `HERMES_API_KEY` empty until a real gateway is running. The connector then prints `development emulator` on every acceptance and result.
+6. Set `AGENTHQ_RUNTIME_MODE=emulator` until a real gateway is running. The connector prints `development emulator` on every acceptance and result. Switching to a live runtime means `AGENTHQ_RUNTIME_MODE=hermes` plus both `HERMES_BASE_URL` and `HERMES_API_KEY`; missing settings or an unreachable gateway stop startup. There is no automatic fallback between modes.
 
 From the repository root:
 

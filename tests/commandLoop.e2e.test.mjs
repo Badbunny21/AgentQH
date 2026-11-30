@@ -24,6 +24,12 @@ globalThis.Deno = {
 
 function match(row, filters) {
   return filters.every(([col, expr]) => {
+    if (col === 'or') {
+      return expr.replace(/^\(|\)$/g, '').split(',').some(cond => {
+        const dot = cond.indexOf('.');
+        return match(row, [[cond.slice(0, dot), cond.slice(dot + 1)]]);
+      });
+    }
     const [op, ...rest] = expr.split('.'); const val = rest.join('.');
     // Like hosted PostgREST: the value after `eq.` is literal. Quotes are not stripped.
     if (op === 'eq') return String(row[col]) === val;
@@ -38,6 +44,85 @@ function match(row, filters) {
     if (op === 'gt') return row[col] != null && String(row[col]) > val;
     throw new Error('op ' + op);
   });
+}
+
+function applySubmit(body) {
+  const fail = (status, error) => ({ ok: false, status, error });
+  const agent = db.agents.find(row => row.id === body.p_agent_id);
+  const cmd = db.agent_commands.find(row => row.id === body.p_command_id);
+  if (!agent || !cmd || cmd.agent_id !== body.p_agent_id) return fail(404, 'command_not_found');
+  if (cmd.user_id !== agent.user_id) return fail(403, 'account_mismatch');
+  if (cmd.organization_id && agent.organization_id && cmd.organization_id !== agent.organization_id) {
+    return fail(403, 'organization_mismatch');
+  }
+  if (!body.p_lease_hash || !/^[0-9a-f]{64}$/.test(body.p_lease_hash)) return fail(400, 'lease_token_required');
+  if (!cmd.lease_token_hash) return fail(409, 'lease_required');
+  if (cmd.lease_token_hash !== body.p_lease_hash) return fail(409, 'lease_held');
+  const now = new Date().toISOString();
+  const expired = !cmd.lease_expires_at || cmd.lease_expires_at <= now;
+  if (body.p_client_key) {
+    const existing = db.agent_reports.find(row => row.agent_id === body.p_agent_id && row.client_key === body.p_client_key);
+    if (existing) {
+      if (existing.command_id !== body.p_command_id || existing.kind !== body.p_kind) return fail(409, 'client_key_conflict');
+      if (!['lease', 'cancel_confirmed'].includes(body.p_kind) && expired) return fail(409, 'lease_expired');
+      return { ok: true, deduplicated: true, commandId: existing.command_id, kind: existing.kind, commandStatus: cmd.status };
+    }
+  }
+  if (!['lease', 'cancel_confirmed'].includes(body.p_kind) && expired) return fail(409, 'lease_expired');
+  const closed = ['done', 'failed', 'needs_review', 'cancelled'].includes(cmd.status);
+  let next = null;
+  if (body.p_kind === 'cancel_confirmed') {
+    if (cmd.status !== 'cancelled') return fail(409, 'cancel_not_requested');
+  } else if (closed) {
+    return fail(409, 'command_already_closed');
+  } else if (body.p_kind === 'error' && body.p_failure_class === 'unknown_outcome') next = 'needs_review';
+  else if (body.p_kind === 'ack') next = 'acknowledged';
+  else if (body.p_kind === 'progress') next = 'in_progress';
+  else if (body.p_kind === 'result') next = 'done';
+  else if (body.p_kind === 'error') next = 'failed';
+  else if (body.p_kind === 'stop') next = 'needs_review';
+  const report = {
+    id: randomUUID(),
+    created_at: now,
+    recorded_at: now,
+    command_id: body.p_command_id,
+    agent_id: body.p_agent_id,
+    user_id: cmd.user_id,
+    organization_id: cmd.organization_id ?? null,
+    kind: body.p_kind,
+    message: body.p_message,
+    progress: body.p_progress,
+    step: body.p_step,
+    client_key: body.p_client_key,
+    source: body.p_source,
+    failure_class: body.p_failure_class,
+    sequence: db.agent_reports.filter(row => row.command_id === body.p_command_id).length + 1,
+  };
+  if (body.p_client_key && db.agent_reports.some(row => row.agent_id === body.p_agent_id && row.client_key === body.p_client_key)) {
+    return fail(409, 'client_key_conflict');
+  }
+  db.agent_reports.push(report);
+  if (next) cmd.status = next;
+  if (body.p_kind === 'result') {
+    cmd.result = body.p_message;
+    cmd.progress = 100;
+    cmd.completed_at = now;
+  } else if (next && body.p_progress != null) cmd.progress = body.p_progress;
+  if (body.p_kind === 'ack' && !cmd.started_at) cmd.started_at = now;
+  if (body.p_kind === 'error' && body.p_failure_class) cmd.failure_class = body.p_failure_class;
+  if (body.p_kind === 'lease') {
+    cmd.lease_token_hash = body.p_lease_hash;
+    cmd.lease_expires_at = body.p_lease_until;
+  }
+  if (body.p_kind === 'cancel_confirmed') {
+    cmd.cancel_confirmed_at = now;
+    if (!body.p_failure_class) cmd.failure_class = 'cancelled';
+  }
+  if (body.p_phase === 'submit_intent' && !cmd.submit_started_at) cmd.submit_started_at = now;
+  if (body.p_phase === 'submitted' && body.p_external_run_id && !cmd.external_run_id) cmd.external_run_id = body.p_external_run_id;
+  if (body.p_runtime) cmd.runtime = body.p_runtime;
+  cmd.updated_at = now;
+  return { ok: true, deduplicated: false, commandId: body.p_command_id, kind: body.p_kind, commandStatus: cmd.status };
 }
 
 globalThis.fetch = async (url, init = {}) => {
@@ -71,6 +156,9 @@ globalThis.fetch = async (url, init = {}) => {
       });
     }
     return new Response(JSON.stringify(returned));
+  }
+  if (u.pathname === '/rest/v1/rpc/submit_agent_report') {
+    return new Response(JSON.stringify(applySubmit(JSON.parse(init.body))));
   }
   const table = u.pathname.replace('/rest/v1/', '');
   if (!db[table]) db[table] = [];
@@ -169,25 +257,40 @@ serial('full demo loop: command -> claimed -> ack -> progress -> done, with audi
   assert.ok(db.agents[0].last_heartbeat_at);
 
   const id = created.command.id;
-  assert.equal((await call('agent-report', { commandId: id, kind: 'ack', clientKey: 'r1' }, key)).status, 200);
+  const lease = poll.commands[0].lease_token;
+  // A report without the execution lease is refused, even with a valid agent key.
+  const noLease = await json(await call('agent-report', { commandId: id, kind: 'ack', clientKey: 'r0' }, key));
+  assert.equal(noLease.status, 400);
+  assert.equal(noLease.error, 'lease_token_required');
+  // So is a report with a foreign lease token.
+  const wrongLease = await json(await call('agent-report', { commandId: id, kind: 'ack', leaseToken: 'foreign-token', clientKey: 'r0b' }, key));
+  assert.equal(wrongLease.status, 409);
+  assert.equal(wrongLease.error, 'lease_held');
+  assert.equal(db.agent_commands[0].status, 'claimed');
+
+  assert.equal((await call('agent-report', { commandId: id, kind: 'ack', leaseToken: lease, clientKey: 'r1' }, key)).status, 200);
   assert.equal(db.agent_commands[0].status, 'acknowledged');
-  await call('agent-report', { commandId: id, kind: 'progress', progress: 50, message: 'Reading', clientKey: 'r2' }, key);
+  await call('agent-report', { commandId: id, kind: 'progress', progress: 50, message: 'Reading', leaseToken: lease, clientKey: 'r2' }, key);
   assert.equal(db.agent_commands[0].status, 'in_progress');
   assert.equal(db.agent_commands[0].progress, 50);
 
   // duplicate report changes nothing
-  const rd = await json(await call('agent-report', { commandId: id, kind: 'progress', progress: 50, clientKey: 'r2' }, key));
+  const rd = await json(await call('agent-report', { commandId: id, kind: 'progress', progress: 50, leaseToken: lease, clientKey: 'r2' }, key));
   assert.equal(rd.deduplicated, true);
   assert.equal(db.agent_reports.filter(r => r.kind === 'progress').length, 1);
 
-  await call('agent-report', { commandId: id, kind: 'result', message: '12 emails, 2 need you', clientKey: 'r3' }, key);
+  await call('agent-report', { commandId: id, kind: 'result', message: '12 emails, 2 need you', leaseToken: lease, clientKey: 'r3' }, key);
   assert.equal(db.agent_commands[0].status, 'done');
   assert.equal(db.agent_commands[0].result, '12 emails, 2 need you');
 
-  // closed command rejects further reports
+  // closed command rejects further reports: a foreign caller gets the ownership
+  // rejection, the lease owner gets the closed rejection. Neither changes state.
   const late = await json(await call('agent-report', { commandId: id, kind: 'progress', clientKey: 'r4' }, key));
-  assert.equal(late.status, 409);
-  assert.equal(late.error, 'command_already_closed');
+  assert.equal(late.status, 400);
+  assert.equal(late.error, 'lease_token_required');
+  const lateOwned = await json(await call('agent-report', { commandId: id, kind: 'progress', leaseToken: lease, clientKey: 'r4b' }, key));
+  assert.equal(lateOwned.status, 409);
+  assert.equal(lateOwned.error, 'command_already_closed');
   assert.deepEqual(db.agent_reports.map(r => r.kind).filter(kind => kind !== 'heartbeat'), ['ack', 'progress', 'result']);
   assert.ok(db.agent_reports.some(r => r.kind === 'heartbeat' && r.source === 'platform_observed'));
   const receipt = db.work_receipts.find(item => item.command_id === id);
@@ -208,13 +311,13 @@ serial('stop signal and failure surface visibly; other users cannot command an a
   const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
   const key = { 'x-agent-key': apiKey };
   const c = await json(await call('agent-commands-create', { agentId, command: 'Delete everything' }, user));
-  await call('agent-commands-poll', {}, key);
-  await call('agent-report', { commandId: c.command.id, kind: 'stop', message: 'Destructive action needs approval' }, key);
+  const stopPoll = await json(await call('agent-commands-poll', {}, key));
+  await call('agent-report', { commandId: c.command.id, kind: 'stop', message: 'Destructive action needs approval', leaseToken: stopPoll.commands[0].lease_token }, key);
   assert.equal(db.agent_commands.find(x => x.id === c.command.id).status, 'needs_review');
 
   const c2 = await json(await call('agent-commands-create', { agentId, command: 'Do a thing' }, user));
-  await call('agent-commands-poll', {}, key);
-  await call('agent-report', { commandId: c2.command.id, kind: 'error', message: 'API down' }, key);
+  const errPoll = await json(await call('agent-commands-poll', {}, key));
+  await call('agent-report', { commandId: c2.command.id, kind: 'error', message: 'API down', leaseToken: errPoll.commands[0].lease_token }, key);
   assert.equal(db.agent_commands.find(x => x.id === c2.command.id).status, 'failed');
 
   const intruder = await json(await call('agent-commands-create', { agentId, command: 'x' }, { Authorization: 'Bearer nope' }));
@@ -287,12 +390,76 @@ serial('cancellation can be confirmed after the assignment is closed, and a leas
   assert.equal('lease_token' in row, false);
   row.status = 'cancelled';
   row.updated_at = new Date().toISOString();
-  const early = await json(await call('agent-report', { commandId: row.id, kind: 'cancel_confirmed', clientKey: 'cancel-1' }, key));
+  // An unconfirmed stop request stays unconfirmed without the execution lease.
+  const noLease = await json(await call('agent-report', { commandId: row.id, kind: 'cancel_confirmed', clientKey: 'cancel-0' }, key));
+  assert.equal(noLease.status, 400);
+  assert.equal(noLease.error, 'lease_token_required');
+  const foreignLease = await json(await call('agent-report', { commandId: row.id, kind: 'cancel_confirmed', leaseToken: 'foreign-token', clientKey: 'cancel-0b' }, key));
+  assert.equal(foreignLease.status, 409);
+  assert.equal(foreignLease.error, 'lease_held');
+  assert.equal(row.cancel_confirmed_at ?? null, null);
+  const early = await json(await call('agent-report', { commandId: row.id, kind: 'cancel_confirmed', leaseToken: token, clientKey: 'cancel-1' }, key));
   assert.equal(early.status, 200);
   assert.equal(row.status, 'cancelled');
   assert.ok(row.cancel_confirmed_at);
+  // After confirmation, new reports are rejected: foreign caller hits the
+  // ownership gate, the lease owner hits the closed gate.
   const again = await json(await call('agent-report', { commandId: row.id, kind: 'progress', clientKey: 'late' }, key));
-  assert.equal(again.status, 409);
+  assert.equal(again.status, 400);
+  const againOwned = await json(await call('agent-report', { commandId: row.id, kind: 'progress', leaseToken: token, clientKey: 'late-2' }, key));
+  assert.equal(againOwned.status, 409);
+  assert.equal(againOwned.error, 'command_already_closed');
+});
+
+serial('expired lease rejects reports, the owner recovers by renewal, and cancel confirmation survives expiry', async () => {
+  const agentId = randomUUID();
+  db.agents.push({ id: agentId, user_id: USER, name: 'Recovery', api_key_hash: null });
+  const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
+  const key = { 'x-agent-key': apiKey };
+  const created = await json(await call('agent-commands-create', { agentId, command: 'Run then stop' }, user));
+  const claimed = await json(await call('agent-commands-poll', {}, key));
+  const token = claimed.commands[0].lease_token;
+  const row = db.agent_commands.find(item => item.id === created.command.id);
+
+  // Expired lease: the owner holding the right token is still rejected.
+  row.lease_expires_at = new Date(Date.now() - 60 * 1000).toISOString();
+  const stale = await json(await call('agent-report', { commandId: row.id, kind: 'progress', leaseToken: token, clientKey: 'rec-1' }, key));
+  assert.equal(stale.status, 409);
+  assert.equal(stale.error, 'lease_expired');
+  assert.equal(row.status, 'claimed');
+  assert.equal(db.agent_reports.some(item => item.client_key === 'rec-1'), false);
+
+  // Recovery: a hash-matching lease report renews the expired lease, then the
+  // owner can report again. No new claim, no token change.
+  const renewed = await json(await call('agent-report', { commandId: row.id, kind: 'lease', leaseToken: token, clientKey: 'rec-2' }, key));
+  assert.equal(renewed.status, 200);
+  assert.equal(row.lease_token_hash, await sha256Hex(token));
+  assert.ok(Date.parse(row.lease_expires_at) > Date.now());
+  const recovered = await json(await call('agent-report', { commandId: row.id, kind: 'progress', leaseToken: token, clientKey: 'rec-3', progress: 40 }, key));
+  assert.equal(recovered.status, 200);
+  assert.equal(row.progress, 40);
+
+  // Cancel confirmation after expiry: the user stops the command, the lease
+  // expires before the connector notices, and the owner's confirmation still
+  // lands. Stale-owner protection is the hash match, not the clock.
+  row.lease_expires_at = new Date(Date.now() - 60 * 1000).toISOString();
+  row.status = 'cancelled';
+  row.updated_at = new Date().toISOString();
+  const confirmed = await json(await call('agent-report', { commandId: row.id, kind: 'cancel_confirmed', leaseToken: token, clientKey: 'rec-4' }, key));
+  assert.equal(confirmed.status, 200);
+  assert.ok(row.cancel_confirmed_at);
+  // Terminal overwrite: the row is closed and the lease is expired, so every
+  // further report is rejected (the ownership gate answers first here) and the
+  // confirmed terminal state cannot change. The demo-loop scenario covers the
+  // command_already_closed answer for an owner whose lease is still valid.
+  const lateExpired = await json(await call('agent-report', { commandId: row.id, kind: 'result', leaseToken: token, clientKey: 'rec-5' }, key));
+  assert.equal(lateExpired.status, 409);
+  assert.equal(lateExpired.error, 'lease_expired');
+  const lateNoToken = await json(await call('agent-report', { commandId: row.id, kind: 'result', clientKey: 'rec-6' }, key));
+  assert.equal(lateNoToken.status, 400);
+  assert.equal(row.status, 'cancelled');
+  assert.equal(row.result ?? null, null);
+  assert.ok(row.cancel_confirmed_at);
 });
 
 serial('two polls cannot both claim one pending assignment', async () => {
@@ -315,9 +482,14 @@ serial('a repeated result client key does not create a second receipt', async ()
   const { apiKey } = await json(await call('agent-key-issue', { agentId }, user));
   const key = { 'x-agent-key': apiKey };
   const created = await json(await call('agent-commands-create', { agentId, command: 'Write the note' }, user));
-  await call('agent-commands-poll', {}, key);
-  await call('agent-report', { commandId: created.command.id, kind: 'result', message: 'Note written', clientKey: 'same-result' }, key);
-  const duplicate = await json(await call('agent-report', { commandId: created.command.id, kind: 'result', message: 'Note written', clientKey: 'same-result' }, key));
+  const receiptPoll = await json(await call('agent-commands-poll', {}, key));
+  const receiptLease = receiptPoll.commands[0].lease_token;
+  // A foreign key-holder cannot mint a receipt by replaying a known client key.
+  const forged = await json(await call('agent-report', { commandId: created.command.id, kind: 'result', message: 'forged', clientKey: 'forged-key' }, key));
+  assert.equal(forged.status, 400);
+  assert.equal(db.work_receipts.filter(item => item.command_id === created.command.id).length, 0);
+  await call('agent-report', { commandId: created.command.id, kind: 'result', message: 'Note written', leaseToken: receiptLease, clientKey: 'same-result' }, key);
+  const duplicate = await json(await call('agent-report', { commandId: created.command.id, kind: 'result', message: 'Note written', leaseToken: receiptLease, clientKey: 'same-result' }, key));
   assert.equal(duplicate.deduplicated, true);
   assert.equal(db.work_receipts.filter(item => item.command_id === created.command.id).length, 1);
   assert.equal(duplicate.receipt.result.text, 'Note written');

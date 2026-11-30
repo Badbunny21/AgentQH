@@ -58,8 +58,12 @@ export interface WorkReceipt {
   assignment: { id: string; text: string; status: string; requestedAt: string | null };
   requester: { userId: string; displayName: { available: false } };
   agent: { id: string; name: string | null };
-  /** `emulator` is true when the connector reported its built-in development emulator, not an agent runtime. */
-  runtime: { available: boolean; id: string | null; emulator: boolean };
+  /**
+   * `emulator` is true when any recorded step used the development emulator.
+   * `mixed` is true when more than one runtime id was recorded. A later id
+   * does not replace an earlier one.
+   */
+  runtime: { available: boolean; id: string | null; emulator: boolean; mixed: boolean; ids: string[] };
   execution: { assignmentId: string; externalRunId: string | null };
   timing: {
     requestedAt: string | null;
@@ -127,8 +131,8 @@ export function unavailableCost(): CostRecord {
 }
 
 function finiteCount(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
-  return Math.round(value);
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return null;
+  return value;
 }
 
 function textOrNull(value: unknown, max: number): string | null {
@@ -173,15 +177,15 @@ export function normalizeCost(input: unknown): CostRecord {
   const row = input as Record<string, unknown>;
   if (row.availability !== 'measured' && row.availability !== 'estimated') return unavailableCost();
   let amount: string | null = null;
-  if (typeof row.amount === 'number' && Number.isFinite(row.amount)) amount = String(row.amount);
-  if (typeof row.amount === 'string' && /^-?\d+(\.\d+)?$/.test(row.amount)) amount = row.amount;
+  if (typeof row.amount === 'number' && Number.isFinite(row.amount) && row.amount >= 0) amount = String(row.amount);
+  if (typeof row.amount === 'string' && /^\d+(\.\d+)?$/.test(row.amount)) amount = row.amount;
   const currency = typeof row.currency === 'string' && /^[A-Z]{3}$/.test(row.currency) ? row.currency : null;
   const provider = textOrNull(row.provider, 80);
   const pricingSource = textOrNull(row.pricingSource, 200);
   const recordedAt = timeOrNull(row.recordedAt);
   if (amount === null || !currency || !provider || !pricingSource || !recordedAt) return unavailableCost();
   let resourceQuantity: string | null = null;
-  if (typeof row.resourceQuantity === 'number' && Number.isFinite(row.resourceQuantity)) resourceQuantity = String(row.resourceQuantity);
+  if (typeof row.resourceQuantity === 'number' && Number.isFinite(row.resourceQuantity) && row.resourceQuantity >= 0) resourceQuantity = String(row.resourceQuantity);
   if (typeof row.resourceQuantity === 'string' && /^\d+(\.\d+)?$/.test(row.resourceQuantity)) resourceQuantity = row.resourceQuantity;
   return {
     schemaVersion: TELEMETRY_SCHEMA_VERSION,
@@ -276,15 +280,35 @@ function eventSort(a: ExecutionEvent, b: ExecutionEvent): number {
   return String(a.recordedAt ?? '').localeCompare(String(b.recordedAt ?? ''));
 }
 
-function runtimeFrom(reports: StoredReport[]): string | null {
-  for (let i = reports.length - 1; i >= 0; i--) {
-    const step = reports[i].step;
-    if (step && typeof step === 'object' && typeof (step as { runtime?: unknown }).runtime === 'string') {
-      const runtime = (step as { runtime: string }).runtime.trim();
-      if (runtime) return runtime.slice(0, 80);
-    }
+function runtimeIdFrom(step: unknown): string | null {
+  if (!step || typeof step !== 'object' || typeof (step as { runtime?: unknown }).runtime !== 'string') return null;
+  const runtime = (step as { runtime: string }).runtime.trim();
+  return runtime ? runtime.slice(0, 80) : null;
+}
+
+function runtimeEvidence(reports: StoredReport[]): { ids: string[]; emulator: boolean; mixed: boolean; label: string | null } {
+  const ids: string[] = [];
+  for (const report of reports) {
+    const runtime = runtimeIdFrom(report.step);
+    if (runtime && !ids.includes(runtime)) ids.push(runtime);
   }
-  return null;
+  return {
+    ids,
+    emulator: ids.includes(EMULATOR_RUNTIME_ID),
+    mixed: ids.length > 1,
+    label: ids.length === 0 ? null : ids.join(', '),
+  };
+}
+
+function acceptedResultReport(reports: StoredReport[]): StoredReport | undefined {
+  const results = reports.filter(report => report.kind === 'result');
+  if (!results.length) return undefined;
+  return [...results].sort((a, b) => {
+    const aSequence = typeof a.sequence === 'number' ? a.sequence : Number.MAX_SAFE_INTEGER;
+    const bSequence = typeof b.sequence === 'number' ? b.sequence : Number.MAX_SAFE_INTEGER;
+    if (aSequence !== bSequence) return aSequence - bSequence;
+    return String(a.recorded_at ?? a.created_at ?? '').localeCompare(String(b.recorded_at ?? b.created_at ?? ''));
+  })[0];
 }
 
 function artifactsFrom(reports: StoredReport[]): { name: string }[] {
@@ -303,9 +327,17 @@ function artifactsFrom(reports: StoredReport[]): { name: string }[] {
   return items.slice(0, 20);
 }
 
+function evidenceReports(reports: StoredReport[]): StoredReport[] {
+  const accepted = acceptedResultReport(reports);
+  if (!accepted) return reports;
+  const index = reports.indexOf(accepted);
+  return index < 0 ? reports : reports.slice(0, index + 1);
+}
+
 function usageFrom(reports: StoredReport[]): UsageRecord {
-  for (let i = reports.length - 1; i >= 0; i--) {
-    const step = reports[i].step;
+  const source = evidenceReports(reports);
+  for (let i = source.length - 1; i >= 0; i--) {
+    const step = source[i].step;
     if (!step || typeof step !== 'object') continue;
     const record = (step as { usageRecord?: unknown; usage?: unknown }).usageRecord ?? (step as { usage?: unknown }).usage;
     const usage = normalizeUsage(record);
@@ -315,8 +347,9 @@ function usageFrom(reports: StoredReport[]): UsageRecord {
 }
 
 function costFrom(reports: StoredReport[]): CostRecord {
-  for (let i = reports.length - 1; i >= 0; i--) {
-    const step = reports[i].step;
+  const source = evidenceReports(reports);
+  for (let i = source.length - 1; i >= 0; i--) {
+    const step = source[i].step;
     if (!step || typeof step !== 'object') continue;
     const cost = normalizeCost((step as { costRecord?: unknown }).costRecord);
     if (cost.availability !== 'unavailable') return cost;
@@ -344,17 +377,22 @@ export interface ReceiptInput {
 
 export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: WorkReceipt } | { ok: false; error: string } {
   if (input.command.status !== 'done') return { ok: false, error: 'assignment_not_complete' };
-  const resultReport = [...input.reports].reverse().find(report => report.kind === 'result');
+  const resultReport = acceptedResultReport(input.reports);
   if (!resultReport) return { ok: false, error: 'result_not_recorded' };
   const events = input.reports.map(eventFromReport).sort(eventSort);
   const resultText = textOrNull(input.command.result ?? resultReport.message ?? null, 4000);
   const agentName = textOrNull(input.agent.name ?? null, 200);
-  const runtime = runtimeFrom(input.reports);
-  const emulator = runtime === EMULATOR_RUNTIME_ID;
+  const evidence = runtimeEvidence(input.reports);
+  const emulator = evidence.emulator;
   const resultSource = asSource(resultReport.source);
   const classification: ReceiptClassification = emulator
     ? 'development_emulator'
     : resultSource === 'runtime_reported' ? 'runtime_reported' : 'connector_observed';
+  const runtimeLine = evidence.mixed && emulator
+    ? `Runtime: mixed evidence (${evidence.ids.join(', ')}). Includes the development emulator. Not exclusively a live runtime.`
+    : evidence.mixed
+      ? `Runtime: mixed evidence (${evidence.ids.join(', ')}).`
+      : `Runtime: ${evidence.label ?? 'unavailable'}${emulator ? ' (development emulator, not a live agent)' : ''}`;
   const artifacts = artifactsFrom(input.reports);
   const usage = usageFrom(input.reports);
   const cost = costFrom(input.reports);
@@ -374,7 +412,7 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
     `Assignment text: ${assignmentText}`,
     `Requester: ${input.command.user_id}`,
     `Executing agent: ${agentName ?? 'unavailable'} (${input.agent.id})`,
-    `Runtime: ${runtime ?? 'unavailable'}${emulator ? ' (development emulator, not a live agent)' : ''}`,
+    runtimeLine,
     `External run: ${externalRunId ?? 'unavailable'}`,
     `Requested: ${requestedAt ?? 'unavailable'}`,
     `Started: ${startedAt ?? 'unavailable'}`,
@@ -400,7 +438,13 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
       assignment: { id: input.command.id, text: assignmentText, status: 'done', requestedAt },
       requester: { userId: input.command.user_id, displayName: { available: false } },
       agent: { id: input.agent.id, name: agentName },
-      runtime: { available: Boolean(runtime), id: runtime, emulator },
+      runtime: {
+        available: evidence.ids.length > 0,
+        id: evidence.mixed ? null : evidence.label,
+        emulator,
+        mixed: evidence.mixed,
+        ids: evidence.ids,
+      },
       execution: { assignmentId: input.command.id, externalRunId },
       timing: { requestedAt, startedAt, completedAt, recordedAt: input.recordedAt },
       events,
@@ -412,7 +456,9 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
         classification,
         independentlyVerified: false,
         tamperEvident: false,
-        note: emulator ? `${EMULATOR_NOTE} ${PROVENANCE_NOTE}` : PROVENANCE_NOTE,
+        note: evidence.mixed && emulator
+          ? `This assignment contains development-emulator evidence and other runtime evidence. It is not exclusively a live runtime execution. ${EMULATOR_NOTE} ${PROVENANCE_NOTE}`
+          : emulator ? `${EMULATOR_NOTE} ${PROVENANCE_NOTE}` : PROVENANCE_NOTE,
       },
       humanReview: { status: humanReview },
     },

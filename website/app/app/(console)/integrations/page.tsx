@@ -19,7 +19,7 @@ export default async function IntegrationsPage() {
         <ol className="steps">
           <li>Register the agent below and issue a key. The key is shown once.</li>
           <li>Put it in <code>connectors/hermes/.env</code> with your project URL and anon key. Never put the service-role key there.</li>
-          <li>Leave the Hermes variables empty to run the labeled development emulator, or set both to a private API server on <code>127.0.0.1:8642</code>.</li>
+          <li>Set <code>AGENTHQ_RUNTIME_MODE=emulator</code> for the labeled development emulator, or <code>AGENTHQ_RUNTIME_MODE=hermes</code> with both Hermes variables pointed at a private API server on <code>127.0.0.1:8642</code>. Emulator mode is not selected by leaving those variables empty.</li>
           <li>From the repository root, run <code>npm run connector:hermes</code>.</li>
         </ol>
         <p className="muted">A result that begins with “Development emulator” is not a live agent. Live connectivity is proven only after Hermes completes an assignment and that result shows up here.</p>

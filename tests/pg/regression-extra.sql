@@ -43,3 +43,16 @@ select public.isolation_ok('helper_executable_by_authenticated',
   has_function_privilege('authenticated', 'public.agent_belongs_to_org(uuid,uuid)', 'execute'), '');
 select public.isolation_ok('helper_executable_by_service_role',
   has_function_privilege('service_role', 'public.agent_belongs_to_org(uuid,uuid)', 'execute'), '');
+
+-- Stop the run when any regression check failed. Same guard as assertions.sql.
+do $$
+declare
+  failed text;
+begin
+  select string_agg(name || ': ' || detail, ' | ' order by name) into failed
+  from public.isolation_results
+  where not ok;
+  if failed is not null then
+    raise exception '%', failed;
+  end if;
+end $$;

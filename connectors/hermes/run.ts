@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { emptyFlight, tick, type Flight } from './loop.ts';
+import { emptyFlight, tick, type Flight, type PendingDelivery } from './loop.ts';
 import { createHqClient } from './hq.ts';
-import { createEmulatorRuntime, createHermesRuntime, probeHermesIdempotency } from './runtime.ts';
+import { createEmulatorRuntime, createHermesRuntime, hermesStartupLine, probeHermesRuntime } from './runtime.ts';
+import { resolveRuntimeMode } from './config.ts';
 
 function loadEnvFile(file: string) {
   if (!existsSync(file)) return;
@@ -26,8 +27,6 @@ loadEnvFile('connectors/hermes/.env');
 const baseUrl = process.env.AGENT_HQ_URL ?? '';
 const agentKey = process.env.AGENT_KEY ?? '';
 const anonKey = process.env.AGENT_HQ_ANON_KEY ?? '';
-const hermesUrl = process.env.HERMES_BASE_URL ?? '';
-const hermesKey = process.env.HERMES_API_KEY ?? '';
 const once = process.argv.includes('--once');
 const statePath = process.env.CONNECTOR_STATE || 'connectors/hermes/.state.json';
 
@@ -35,22 +34,43 @@ if (!baseUrl || !agentKey) {
   console.error('AGENT_HQ_URL and AGENT_KEY are required. See connectors/hermes/README.md.');
   process.exit(1);
 }
-if (Boolean(hermesUrl) !== Boolean(hermesKey)) {
-  console.error('Set both HERMES_BASE_URL and HERMES_API_KEY, or leave both empty to use the development emulator.');
+
+const mode = resolveRuntimeMode(process.env);
+if (!mode.ok) {
+  console.error(mode.error);
   process.exit(1);
 }
 
-const runtime = hermesUrl
-  ? createHermesRuntime({ baseUrl: hermesUrl, apiKey: hermesKey })
+const runtime = mode.mode === 'hermes'
+  ? createHermesRuntime({ baseUrl: mode.hermesUrl, apiKey: mode.hermesKey })
   : createEmulatorRuntime();
 
 async function announceRuntime(): Promise<void> {
   if (runtime.id === 'development-emulator') {
-    console.log('Connector mode: development emulator. Results are not from a live Hermes agent.');
+    console.log('Connector mode: development emulator (explicit AGENTHQ_RUNTIME_MODE=emulator). Results are not from a live Hermes agent.');
     return;
   }
-  const idempotency = await probeHermesIdempotency(runtime);
-  console.log(`Connector mode: Hermes API. ${idempotency} A completed assignment is the only proof of a live connection.`);
+  const startup = hermesStartupLine(await probeHermesRuntime(runtime));
+  if (!startup.ok) {
+    console.error(startup.line);
+    process.exit(1);
+  }
+  console.log(startup.line);
+}
+
+function validPending(value: Partial<PendingDelivery> | null | undefined): PendingDelivery | null {
+  if (!value || typeof value.clientKey !== 'string' || !value.clientKey) return null;
+  if (value.kind !== 'result' && value.kind !== 'error' && value.kind !== 'stop' && value.kind !== 'cancel_confirmed') return null;
+  return {
+    kind: value.kind,
+    clientKey: value.clientKey,
+    message: typeof value.message === 'string' ? value.message : '',
+    source: value.source === 'runtime_reported' ? 'runtime_reported' : 'connector_observed',
+    failureClass: value.failureClass,
+    step: value.step ?? null,
+    attempts: typeof value.attempts === 'number' ? value.attempts : 0,
+    lastError: typeof value.lastError === 'string' ? value.lastError : null,
+  };
 }
 
 function loadState(): Record<string, Flight> {
@@ -66,6 +86,7 @@ function loadState(): Record<string, Flight> {
         stopRequested: Boolean(flight.stopRequested),
         submitStarted: Boolean(flight.submitStarted),
         submitReplays: flight.submitReplays ?? 0,
+        pendingDelivery: validPending(flight.pendingDelivery),
       };
     }
     return flights;
@@ -106,11 +127,7 @@ if (once) {
   });
 } else {
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-  try {
-    await announceRuntime();
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : 'Could not read Hermes capabilities');
-  }
+  await announceRuntime();
   while (!stopped) {
     try {
       await cycle();

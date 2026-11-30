@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AutoRefresh } from '@/components/hq/AutoRefresh';
+import { CancelStatus } from '@/components/hq/CancelStatus';
 import { CancelForm } from '@/components/hq/Forms';
 import { ReceiptCard } from '@/components/hq/ReceiptCard';
 import { CommandStatus, ErrorNote, PageHeader } from '@/components/hq/ui';
@@ -23,7 +24,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ tas
         <section className="panel">
           <details className="assignment-full"><summary>Full assignment text</summary><p>{command.data.command}</p></details>
           <p className="muted">Created {formatWhen(command.data.createdAt)} · Updated {formatWhen(command.data.updatedAt)}</p>
-          {command.data.status === 'cancelled' ? <p>Stopped in Agent HQ. The runtime has not confirmed that it stopped.</p> : null}
+          <CancelStatus status={command.data.status} cancelConfirmedAt={command.data.cancelConfirmedAt} />
           {command.data.progress !== null ? <p>Reported progress: {command.data.progress}. This number came from a report, not from an estimate.</p> : <p className="muted">No progress percentage has been reported.</p>}
           <h2>Result</h2>
           <p>{command.data.result || 'No result recorded.'}</p>

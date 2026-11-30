@@ -243,3 +243,43 @@ export function sanitizeStep(step: unknown): { ok: true; value: unknown } | { ok
   if (encoded.length > 8000) return { ok: false, error: 'step_too_large' };
   return { ok: true, value };
 }
+
+export type LeaseAuth = { ok: true } | { ok: false; status: number; error: string };
+
+/**
+ * Execution-ownership rule for command-scoped reports.
+ *
+ * The agent key says which agent is talking. It does not prove this connector
+ * owns the current execution of this assignment. Only the lease token issued
+ * with the claim does that, and only its SHA-256 is stored.
+ *
+ * - heartbeat is not command-scoped and never needs a lease.
+ * - lease (renewal) requires the offered token to match the stored hash. A
+ *   different token is rejected even after expiry: takeover goes through the
+ *   poll recovery paths, which issue fresh tokens atomically.
+ * - cancel_confirmed requires a hash match but ignores expiry: the assignment
+ *   is already cancelled, and a connector that was legitimately running it may
+ *   confirm after its renewal cycle stopped.
+ * - ack, progress, result, error and stop require a matching, unexpired lease.
+ *   An expired lease is renewed with a lease report first; a missing lease
+ *   means the assignment must be claimed through the poll, which issues a token.
+ */
+export function authorizeExecutionReport(args: {
+  kind: ReportKind;
+  storedLeaseHash: string | null;
+  leaseExpiresAt: string | null;
+  offeredLeaseHash: string | null;
+  now?: number;
+}): LeaseAuth {
+  const { kind, storedLeaseHash, leaseExpiresAt, offeredLeaseHash } = args;
+  if (kind === 'heartbeat') return { ok: true };
+  if (!offeredLeaseHash) return { ok: false, status: 400, error: 'lease_token_required' };
+  if (!storedLeaseHash) return { ok: false, status: 409, error: 'lease_required' };
+  if (!sameToken(offeredLeaseHash, storedLeaseHash)) return { ok: false, status: 409, error: 'lease_held' };
+  if (kind === 'lease' || kind === 'cancel_confirmed') return { ok: true };
+  const expiry = leaseExpiresAt ? Date.parse(leaseExpiresAt) : Number.NaN;
+  if (Number.isNaN(expiry) || expiry <= (args.now ?? Date.now())) {
+    return { ok: false, status: 409, error: 'lease_expired' };
+  }
+  return { ok: true };
+}

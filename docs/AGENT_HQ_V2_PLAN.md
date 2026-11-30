@@ -106,7 +106,7 @@ Official docs checked on 24 November 2026:
 - Events: `GET /v1/runs/{run_id}/events` (SSE). The first connector polls status so it can retry without holding a stream.
 - `unknown` after an authority restart is not terminal. This connector does not call `resolve-unknown`, because that acknowledges the lost turn will not finish.
 
-No Hermes binary is installed in this environment, and no API key was provided. `connectors/hermes` therefore defaults to a development emulator. The emulator's messages are prefixed so they cannot be mistaken for a live agent. The process switches to Hermes only when both `HERMES_BASE_URL` and `HERMES_API_KEY` are set. Token counts returned by Hermes are stored as runtime-reported numbers. Cost stays null.
+No Hermes binary is installed in this environment, and no API key was provided. The connector runs the development emulator only when `AGENTHQ_RUNTIME_MODE=emulator` is set. It runs Hermes only when `AGENTHQ_RUNTIME_MODE=hermes` and both `HERMES_BASE_URL` and `HERMES_API_KEY` are set. It does not switch modes by guessing. Token counts returned by Hermes are stored as runtime-reported numbers. Cost stays null. Fractional and negative token counts are not stored as measurements.
 
 The connector calls Agent HQ. It does not expose the Hermes port to the internet. The Hermes key stays in the connector environment, never in the Next.js bundle.
 
@@ -211,7 +211,8 @@ Hermes connector, from the repository root:
 ```text
 cp connectors/hermes/.env.example connectors/hermes/.env
 # fill AGENT_HQ_URL, AGENT_HQ_ANON_KEY, AGENT_KEY
-# leave HERMES_* empty to run the labeled emulator
+# set AGENTHQ_RUNTIME_MODE=emulator for the labeled emulator
+# or AGENTHQ_RUNTIME_MODE=hermes with both HERMES_* values set
 npm run connector:hermes
 ```
 

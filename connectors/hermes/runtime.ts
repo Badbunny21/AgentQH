@@ -199,16 +199,43 @@ export function createHermesRuntime(options: HermesOptions): HermesRuntime {
   };
 }
 
-export async function probeHermesIdempotency(runtime: HermesRuntime): Promise<string> {
+export type HermesProbe =
+  | { state: 'reachable_authenticated'; idempotency: 'durable' | 'unavailable'; detail: string }
+  | { state: 'unreachable'; detail: string }
+  | { state: 'authentication_failure'; detail: string }
+  | { state: 'protocol_incompatible'; detail: string };
+
+function probeFailure(err: unknown): HermesProbe {
+  if (err instanceof RuntimeRequestError) {
+    if (err.status === null || err.status === 408 || err.status === 429 || err.status >= 500) {
+      return { state: 'unreachable', detail: err.message };
+    }
+    if (err.status === 401 || err.status === 403) {
+      return { state: 'authentication_failure', detail: 'Hermes rejected the API key.' };
+    }
+    return { state: 'protocol_incompatible', detail: `Hermes capabilities request failed (HTTP ${err.status}).` };
+  }
+  return { state: 'unreachable', detail: err instanceof Error ? err.message : 'capabilities request failed' };
+}
+
+/**
+ * Classify the live Hermes process. Durable idempotency is optional: a
+ * reachable, authenticated runtime is still recognized when that feature is
+ * absent. Connection and authentication failures are not reported as success.
+ */
+export async function probeHermesRuntime(runtime: HermesRuntime): Promise<HermesProbe> {
   let body: Record<string, unknown>;
   try {
     body = await runtime.readCapabilities();
   } catch (err) {
     runtime.markDurableIdempotency(false);
-    const reason = err instanceof Error ? err.message : 'capabilities request failed';
-    return `Hermes capabilities could not be read (${reason}). A lost submit will not be sent again.`;
+    return probeFailure(err);
   }
-  const features = body.features && typeof body.features === 'object'
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    runtime.markDurableIdempotency(false);
+    return { state: 'protocol_incompatible', detail: 'Hermes capabilities response was not a JSON object.' };
+  }
+  const features = body.features && typeof body.features === 'object' && !Array.isArray(body.features)
     ? body.features as Record<string, unknown>
     : {};
   const idempotency = features.runs_idempotency && typeof features.runs_idempotency === 'object'
@@ -217,18 +244,44 @@ export async function probeHermesIdempotency(runtime: HermesRuntime): Promise<st
   const durable = Boolean(idempotency && idempotency.supported === true && idempotency.durable === true);
   runtime.markDurableIdempotency(durable);
   if (!durable) {
-    return 'Hermes did not report a durable run idempotency store. A lost submit will not be sent again.';
+    return {
+      state: 'reachable_authenticated',
+      idempotency: 'unavailable',
+      detail: 'Runtime is reachable and authenticated. Durable run idempotency is not available. A lost submit will not be sent again.',
+    };
   }
   const retention = typeof idempotency?.retention_seconds === 'number' ? idempotency.retention_seconds : null;
-  return retention
-    ? `Hermes reports durable run idempotency for ${retention} seconds. One same-key replay is allowed.`
-    : 'Hermes reports durable run idempotency. One same-key replay is allowed.';
+  const detail = retention
+    ? `Runtime is reachable and authenticated. Hermes reports durable run idempotency for ${retention} seconds. One same-key replay is allowed.`
+    : 'Runtime is reachable and authenticated. Hermes reports durable run idempotency. One same-key replay is allowed.';
+  return { state: 'reachable_authenticated', idempotency: 'durable', detail };
+}
+
+export async function probeHermesIdempotency(runtime: HermesRuntime): Promise<string> {
+  const probe = await probeHermesRuntime(runtime);
+  if (probe.state !== 'reachable_authenticated') {
+    throw new RuntimeRequestError(`${probe.state}: ${probe.detail}`, probe.state === 'unreachable', probe.state === 'authentication_failure' ? 401 : null);
+  }
+  return probe.detail;
+}
+
+export function hermesStartupLine(probe: HermesProbe): { ok: boolean; line: string } {
+  if (probe.state === 'reachable_authenticated') {
+    return {
+      ok: true,
+      line: `Connector mode: Hermes API. ${probe.detail} A completed assignment is the only proof of a live connection.`,
+    };
+  }
+  return {
+    ok: false,
+    line: `Hermes startup stopped (${probe.state}): ${probe.detail} The connector does not fall back to emulator mode.`,
+  };
 }
 
 function readUsage(body: Record<string, unknown>): RuntimeUsage {
   const runtime = body.runtime && typeof body.runtime === 'object' ? body.runtime as Record<string, unknown> : {};
   const usage = body.usage && typeof body.usage === 'object' ? body.usage as Record<string, unknown> : null;
-  const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null);
+  const num = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null);
   const counts = {
     inputTokens: usage ? num(usage.input_tokens) : null,
     outputTokens: usage ? num(usage.output_tokens) : null,

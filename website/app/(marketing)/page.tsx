@@ -58,7 +58,7 @@ const INTEGRATIONS = [
   {
     name: 'Hermes Agent',
     state: 'Initial target',
-    body: 'Connector in the repository. The default path is a labeled development emulator. A live completion has not been verified.',
+    body: 'Connector in the repository. The labeled development emulator runs only when that mode is set explicitly. A live completion has not been verified.',
   },
   {
     name: 'Custom API-based agents',

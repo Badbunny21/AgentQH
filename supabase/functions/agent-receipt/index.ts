@@ -1,5 +1,6 @@
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import { eqFilter, isUuid } from '../_shared/commandProtocol.ts';
+import { ensureStoredReceipt } from '../_shared/receiptStore.ts';
 import { rest, userFromRequest } from '../_shared/restDb.ts';
 
 // App -> AgentHQ. Auth: user JWT. Body: { commandId }
@@ -16,8 +17,18 @@ Deno.serve(async (req) => {
   const commandId = body.commandId?.trim();
   if (!commandId || !isUuid(commandId)) return jsonResponse({ error: 'command_id_required' }, 400);
 
-  const command = await rest(`agent_commands?${eqFilter('id', commandId)}&${eqFilter('user_id', user.id)}&select=id&limit=1`);
-  if (!Array.isArray(command.data) || command.data.length === 0) return jsonResponse({ error: 'command_not_found' }, 404);
+  const command = await rest(`agent_commands?${eqFilter('id', commandId)}&${eqFilter('user_id', user.id)}&select=id,status&limit=1`);
+  const row = Array.isArray(command.data) ? command.data[0] as { status?: string } | undefined : undefined;
+  if (!row) return jsonResponse({ error: 'command_not_found' }, 404);
+
+  // Completed work can regain a receipt from the accepted report if the
+  // original insert failed. This does not run the assignment again.
+  if (row.status === 'done') {
+    const recovered = await ensureStoredReceipt(commandId, { userId: user.id });
+    if (recovered?.stored && recovered.receipt) {
+      return jsonResponse({ availability: 'recorded', receipt: recovered.receipt });
+    }
+  }
 
   const stored = await rest(`work_receipts?${eqFilter('command_id', commandId)}&${eqFilter('user_id', user.id)}&select=document&limit=1`);
   const document = Array.isArray(stored.data) ? (stored.data[0] as { document?: unknown } | undefined)?.document : null;

@@ -131,8 +131,8 @@ export function ConfigMissing() {
         <p className="eyebrow">Configuration</p>
         <h1>Supabase is not configured for the desktop app</h1>
         <p>
-          Set <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in <code>website/.env.local</code>,
-          or keep the same public values in the repository <code>.env</code> as <code>EXPO_PUBLIC_SUPABASE_URL</code> and <code>EXPO_PUBLIC_SUPABASE_ANON_KEY</code>.
+          Set <code>NEXT_PUBLIC_SUPABASE_URL</code> and <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in <code>website/.env.local</code>.
+          The website does not read the mobile app&apos;s <code>EXPO_PUBLIC_SUPABASE_URL</code> settings.
         </p>
         <p className="muted">Use the anon key. Do not put a service-role key in either variable.</p>
       </section>

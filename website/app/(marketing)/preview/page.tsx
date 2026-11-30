@@ -22,7 +22,7 @@ export default function PreviewPage() {
         <h2>What the signed-in app can show</h2>
         <p>Stored assignments, reported results and failures, and heartbeat age. The page refreshes from the database. It is not a live stream. A stored status is not treated as proof that an agent is working.</p>
         <p>Workspaces group agents inside one account. They are not a boundary between clients. Departments, approval rules, and priced operating costs are not enforced.</p>
-        <p>The Hermes connector is in the repository. Without a live gateway it runs a labeled development emulator. A real Hermes completion has not been verified.</p>
+        <p>The Hermes connector is in the repository. The labeled development emulator runs only when that mode is set explicitly. A real Hermes completion has not been verified.</p>
       </section>
     </article>
   );

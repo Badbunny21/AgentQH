@@ -49,6 +49,7 @@ function toCommand(row: Row): CommandRecord {
     result: optionalText(row.result),
     createdAt: text(row.created_at),
     updatedAt: text(row.updated_at, text(row.created_at)),
+    cancelConfirmedAt: optionalText(row.cancel_confirmed_at),
   };
 }
 

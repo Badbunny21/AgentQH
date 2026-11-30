@@ -71,7 +71,7 @@ npm run dev
 npm run build
 ```
 
-For a production build, run `npm run build` in `website`. The local public homepage is `website/app/(marketing)/page.tsx`. The live Vercel project that currently serves `https://agent-qh.vercel.app` is a separate deployment of `landing/` and is not updated by a local website build. Confirm the deployment source before publishing. Do not deploy from this repository automatically.
+For a production build, run `npm run build` in `website` with `AGENTHQ_WEB_TARGET=staging`, `NEXT_PUBLIC_SUPABASE_URL` set to exactly `https://bdznqwdmwvbablnunhap.supabase.co`, and the public key approved by `website/config/stagingPin.cjs`. The checked-in pin is a synthetic local value. Replace it with the reviewed staging digest before a real staging build, and do not commit the key. `next start` checks the stamp written by that build. Copying `.next` onto a static host does not run the check. The local public homepage is `website/app/(marketing)/page.tsx`. The live Vercel project that currently serves `https://agent-qh.vercel.app` is a separate deployment of `landing/` and is not updated by a local website build. Confirm the deployment source before publishing. Do not deploy from this repository automatically.
 
 ### Desktop headquarters
 
@@ -83,9 +83,9 @@ npm ci
 npm run dev
 ```
 
-The dev server uses port 3001. It reads `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` from the repository `.env` when the `NEXT_PUBLIC_` copies are absent. Use the anon key only.
+The dev server uses port 3001. Put `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `website/.env.local`. The website does not read `EXPO_PUBLIC_*` and does not fall back to the mobile app's production project. Use the public anon key only.
 
-The Hermes connector is documented in [connectors/hermes/README.md](connectors/hermes/README.md). `npm run connector:hermes` from the repository root runs it. Without Hermes credentials it uses a labeled development emulator. Architecture and audit notes are in [docs/AGENT_HQ_V2_PLAN.md](docs/AGENT_HQ_V2_PLAN.md).
+The Hermes connector is documented in [connectors/hermes/README.md](connectors/hermes/README.md). `npm run connector:hermes` from the repository root runs it only after `AGENTHQ_RUNTIME_MODE` is set to `emulator` or `hermes`. Emulator mode is not selected by leaving the Hermes settings empty. Architecture notes are in [docs/AGENT_HQ_V2_PLAN.md](docs/AGENT_HQ_V2_PLAN.md). The staging order is in [docs/STAGING_RELEASE.md](docs/STAGING_RELEASE.md).
 
 ### Preview and teammate access
 

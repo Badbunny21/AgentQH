@@ -197,9 +197,9 @@ Status handling:
 - `stopping` and other non-terminal statuses: still running.
 - `401` and `403`: `auth`, no retry. `429` and `5xx` on create: one same-key replay only when the capabilities probe reported a durable store, then `unknown_outcome`. Without that probe, the first failed submit is already `unknown_outcome`.
 
-No `hermes` binary is on this machine, and none was installed. `connectors/hermes/.env` does not exist. The repository `.env` has no Hermes URL or key. There is no SSH host alias for Hostinger. The connector therefore cannot be pointed at the live gateway from here. The default process remains the development emulator, whose text starts with `Development emulator`.
+No `hermes` binary is on this machine, and none was installed. `connectors/hermes/.env` does not exist. The repository `.env` has no Hermes URL or key. There is no SSH host alias for Hostinger. The connector therefore cannot be pointed at the live gateway from here. It does not start an emulator unless `AGENTHQ_RUNTIME_MODE=emulator` is set. Emulator text starts with `Development emulator`.
 
-Setup, when a gateway exists, is in `connectors/hermes/README.md`. From the repository root, `npm run connector:hermes` polls until stopped. `npm run connector:hermes -- --once` polls once. Leave `HERMES_BASE_URL` and `HERMES_API_KEY` empty to use the emulator. Set both to a loopback URL to use Hermes. Do not publish that port.
+Setup, when a gateway exists, is in `connectors/hermes/README.md`. From the repository root, `npm run connector:hermes` polls until stopped. `npm run connector:hermes -- --once` polls once. Set `AGENTHQ_RUNTIME_MODE=emulator` to use the labeled emulator. Set `AGENTHQ_RUNTIME_MODE=hermes` and both Hermes variables to a loopback URL to use Hermes. Empty Hermes variables do not select the emulator. Do not publish that port.
 
 ## 7. Execution events
 

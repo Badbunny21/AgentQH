@@ -1,106 +1,32 @@
 import { jsonResponse, optionsResponse } from '../_shared/cors.ts';
 import {
-  PROTOCOL_VERSION, ProtocolInputError, checkReport, clampProgress, eqFilter, isReportKind, isUuid,
-  parseEventSource, parseFailureClass, redactUntrustedText, sameToken, sanitizeStep, sha256Hex, LEASE_MS,
+  PROTOCOL_VERSION, ProtocolInputError, clampProgress, eqFilter, isReportKind, isUuid,
+  authorizeExecutionReport, parseEventSource, parseFailureClass, redactUntrustedText, sanitizeStep, sha256Hex, LEASE_MS,
 } from '../_shared/commandProtocol.ts';
-import { buildWorkReceipt, defaultSourceFor } from '../_shared/executionContract.ts';
+import { defaultSourceFor } from '../_shared/executionContract.ts';
+import { ensureStoredReceipt } from '../_shared/receiptStore.ts';
 import { agentFromKey, rest, touchHeartbeat } from '../_shared/restDb.ts';
 
 interface CommandRow {
   id: string;
   status: string;
-  command: string;
   user_id: string;
-  agent_id: string;
-  created_at?: string | null;
-  started_at?: string | null;
-  completed_at?: string | null;
-  external_run_id?: string | null;
-  submit_started_at?: string | null;
   lease_token_hash?: string | null;
-  result?: string | null;
-  organization_id?: string | null;
+  lease_expires_at?: string | null;
 }
 
 function firstRow<T>(data: unknown): T | null {
   return Array.isArray(data) && data.length > 0 ? data[0] as T : null;
 }
 
-async function loadCommand(agentId: string, commandId: string): Promise<CommandRow | null> {
-  const cmd = await rest(
-    `agent_commands?${eqFilter('id', commandId)}&${eqFilter('agent_id', agentId)}&select=id,status,command,user_id,agent_id,created_at,started_at,completed_at,external_run_id,submit_started_at,lease_token_hash,result,organization_id&limit=1`,
-  );
-  return firstRow<CommandRow>(cmd.data);
-}
-
-async function ensureReceipt(agent: { id: string; user_id: string; name: string }, commandId: string) {
-  const existing = await rest(`work_receipts?${eqFilter('command_id', commandId)}&select=document&limit=1`);
-  const stored = firstRow<{ document: unknown }>(existing.data);
-  if (stored?.document) return { receipt: stored.document, stored: true };
-  const command = await loadCommand(agent.id, commandId);
-  if (!command) return null;
-  const reports = await rest(
-    `agent_reports?${eqFilter('command_id', commandId)}&select=id,command_id,agent_id,kind,message,progress,step,source,failure_class,sequence,occurred_at,recorded_at,created_at&order=created_at.asc&limit=200`,
-  );
-  const built = buildWorkReceipt({
-    command,
-    agent,
-    reports: Array.isArray(reports.data) ? reports.data : [],
-    recordedAt: new Date().toISOString(),
-  });
-  if (!built.ok) return null;
-  const saved = await rest('work_receipts', {
-    method: 'POST',
-    prefer: 'return=representation',
-    body: {
-      command_id: commandId,
-      user_id: agent.user_id,
-      agent_id: agent.id,
-      organization_id: command.organization_id ?? null,
-      schema_version: PROTOCOL_VERSION,
-      document: built.receipt,
-    },
-  });
-  const usage = built.receipt.usage;
-  await rest('assignment_usage', {
-    method: 'POST',
-    body: {
-      command_id: commandId,
-      user_id: agent.user_id,
-      agent_id: agent.id,
-      organization_id: command.organization_id ?? null,
-      schema_version: usage.schemaVersion,
-      availability: usage.availability,
-      input_tokens: usage.inputTokens,
-      output_tokens: usage.outputTokens,
-      total_tokens: usage.totalTokens,
-      cache_read_tokens: usage.cacheReadTokens,
-      cache_write_tokens: usage.cacheWriteTokens,
-      provider: usage.provider,
-      model: usage.model,
-      recorded_at: usage.recordedAt,
-    },
-  });
-  const cost = built.receipt.cost;
-  await rest('assignment_costs', {
-    method: 'POST',
-    body: {
-      command_id: commandId,
-      user_id: agent.user_id,
-      agent_id: agent.id,
-      organization_id: command.organization_id ?? null,
-      schema_version: cost.schemaVersion,
-      availability: cost.availability,
-      amount: cost.amount,
-      currency: cost.currency,
-      resource_unit: cost.resourceUnit,
-      resource_quantity: cost.resourceQuantity,
-      provider: cost.provider,
-      pricing_source: cost.pricingSource,
-      recorded_at: cost.recordedAt,
-    },
-  });
-  return { receipt: built.receipt, stored: saved.ok || saved.status === 409 };
+interface SubmitResult {
+  ok?: boolean;
+  status?: number;
+  error?: string;
+  deduplicated?: boolean;
+  commandId?: string;
+  kind?: string;
+  commandStatus?: string;
 }
 
 // Agent backend -> AgentHQ. Auth: x-agent-key.
@@ -145,37 +71,46 @@ Deno.serve(async (req) => {
   const clientKey = body.clientKey?.trim() || null;
   await touchHeartbeat(agent.id);
 
-  if (clientKey) {
-    const dup = await rest(`agent_reports?${eqFilter('agent_id', agent.id)}&${eqFilter('client_key', clientKey)}&select=id,kind,command_id&limit=1`);
-    const existing = firstRow<{ kind?: string; command_id?: string | null }>(dup.data);
-    if (existing) {
-      const receipt = existing.kind === 'result' && existing.command_id ? await ensureReceipt(agent, existing.command_id) : null;
-      return jsonResponse({ ok: true, deduplicated: true, receipt: receipt?.receipt ?? null });
+  // Heartbeats are not command-scoped: they dedupe and record without a lease.
+  if (kind === 'heartbeat') {
+    if (clientKey) {
+      const dup = await rest(`agent_reports?${eqFilter('agent_id', agent.id)}&${eqFilter('client_key', clientKey)}&select=id&limit=1`);
+      if (firstRow(dup.data)) return jsonResponse({ ok: true, deduplicated: true });
     }
+    const message = typeof body.message === 'string' ? redactUntrustedText(body.message).slice(0, 4000) : null;
+    const ins = await rest('agent_reports', {
+      method: 'POST',
+      body: {
+        command_id: null, agent_id: agent.id, user_id: agent.user_id, kind,
+        message, client_key: clientKey, source, schema_version: PROTOCOL_VERSION,
+        occurred_at: occurredAt, recorded_at: new Date().toISOString(),
+      },
+    });
+    if (ins.status === 409) return jsonResponse({ ok: true, deduplicated: true });
+    if (!ins.ok) return jsonResponse({ error: 'report_failed' }, 500);
+    return jsonResponse({ ok: true, deduplicated: false });
   }
 
-  let commandId: string | null = null;
-  let current: CommandRow | null = null;
-  if (kind !== 'heartbeat') {
-    commandId = body.commandId?.trim() || null;
-    if (!commandId || !isUuid(commandId)) return jsonResponse({ error: 'command_id_required' }, 400);
-    current = await loadCommand(agent.id, commandId);
-    if (!current) return jsonResponse({ error: 'command_not_found' }, 404);
-  }
+  const commandId = body.commandId?.trim() || '';
+  if (!commandId || !isUuid(commandId)) return jsonResponse({ error: 'command_id_required' }, 400);
+  const current = firstRow<CommandRow>(
+    (await rest(
+      `agent_commands?${eqFilter('id', commandId)}&${eqFilter('agent_id', agent.id)}&select=id,status,user_id,lease_token_hash,lease_expires_at&limit=1`,
+    )).data,
+  );
+  if (!current) return jsonResponse({ error: 'command_not_found' }, 404);
 
-  const check = checkReport(kind, current?.status ?? null, { failureClass });
-  if (!check.ok) return jsonResponse({ error: check.error }, check.status);
-
-  // Only the SHA-256 of a lease token is stored. Compare and renew by hash.
-  let offeredLeaseHash: string | null = null;
-  if (kind === 'lease') {
-    const offered = typeof body.leaseToken === 'string' ? body.leaseToken : '';
-    if (!offered) return jsonResponse({ error: 'lease_token_required' }, 400);
-    offeredLeaseHash = await sha256Hex(offered);
-    if (current?.lease_token_hash && !sameToken(offeredLeaseHash, current.lease_token_hash)) {
-      return jsonResponse({ error: 'lease_held' }, 409);
-    }
-  }
+  const offered = typeof body.leaseToken === 'string' ? body.leaseToken : '';
+  const offeredLeaseHash = offered ? await sha256Hex(offered) : null;
+  // Fast reject. The database function repeats this under a row lock; this
+  // read cannot accept a report by itself.
+  const authz = authorizeExecutionReport({
+    kind,
+    storedLeaseHash: current.lease_token_hash ?? null,
+    leaseExpiresAt: current.lease_expires_at ?? null,
+    offeredLeaseHash,
+  });
+  if (!authz.ok) return jsonResponse({ error: authz.error }, authz.status);
 
   const progress = clampProgress(body.progress);
   const message = typeof body.message === 'string' ? redactUntrustedText(body.message).slice(0, 4000) : null;
@@ -186,66 +121,54 @@ Deno.serve(async (req) => {
   const runId = typeof phase?.runId === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(phase.runId) ? phase.runId : null;
   const runtime = typeof phase?.runtime === 'string' && phase.runtime.trim() ? phase.runtime.trim().slice(0, 80) : null;
 
-  const recordedAt = new Date().toISOString();
-  const ins = await rest('agent_reports', {
+  const rpc = await rest('rpc/submit_agent_report', {
     method: 'POST',
     body: {
-      command_id: commandId, agent_id: agent.id, user_id: agent.user_id, kind,
-      message, progress, step: step.value, client_key: clientKey, source, failure_class: failureClass,
-      schema_version: PROTOCOL_VERSION, occurred_at: occurredAt, recorded_at: recordedAt,
-      organization_id: current?.organization_id ?? null,
+      p_agent_id: agent.id,
+      p_command_id: commandId,
+      p_kind: kind,
+      p_lease_hash: offeredLeaseHash,
+      p_client_key: clientKey,
+      p_message: message,
+      p_progress: progress,
+      p_step: step.value,
+      p_source: source,
+      p_failure_class: failureClass,
+      p_occurred_at: occurredAt,
+      p_lease_until: kind === 'lease' ? new Date(Date.now() + LEASE_MS).toISOString() : null,
+      p_external_run_id: runId,
+      p_runtime: runtime,
+      p_phase: phaseName,
     },
   });
-  if (ins.status === 409 && clientKey) return jsonResponse({ ok: true, deduplicated: true });
-  if (!ins.ok) return jsonResponse({ error: 'report_failed' }, 500);
-
-  if (current && commandId) {
-    const patch: Record<string, unknown> = { updated_at: recordedAt };
-    let write = false;
-    if (check.nextStatus) {
-      patch.status = check.nextStatus;
-      write = true;
-      if (progress !== null) patch.progress = progress;
-      if (kind === 'ack' && !current.started_at) patch.started_at = recordedAt;
-      if (kind === 'result') {
-        patch.result = message;
-        patch.progress = 100;
-        patch.completed_at = recordedAt;
-      }
-      if (kind === 'error' && failureClass) patch.failure_class = failureClass;
-    }
-    if (kind === 'lease' && offeredLeaseHash) {
-      patch.lease_token_hash = offeredLeaseHash;
-      patch.lease_expires_at = new Date(Date.now() + LEASE_MS).toISOString();
-      write = true;
-    }
-    if (kind === 'cancel_confirmed') {
-      patch.cancel_confirmed_at = recordedAt;
-      if (failureClass === null) patch.failure_class = 'cancelled';
-      write = true;
-    }
-    if (phaseName === 'submit_intent' && !current.submit_started_at) {
-      patch.submit_started_at = recordedAt;
-      write = true;
-    }
-    if (phaseName === 'submitted' && runId && !current.external_run_id) {
-      patch.external_run_id = runId;
-      write = true;
-    }
-    if (runtime) {
-      patch.runtime = runtime;
-      write = true;
-    }
-    if (write) {
-      const guard = check.nextStatus
-        ? `&status=not.in.(done,failed,needs_review,cancelled)`
-        : kind === 'cancel_confirmed'
-          ? `&status=eq.cancelled`
-          : `&status=in.(claimed,acknowledged,in_progress)`;
-      await rest(`agent_commands?${eqFilter('id', commandId)}${guard}`, { method: 'PATCH', body: patch });
-    }
+  const result = (rpc.data && typeof rpc.data === 'object' ? rpc.data : null) as SubmitResult | null;
+  if (!rpc.ok || !result?.ok) {
+    const error = typeof result?.error === 'string' ? result.error : 'report_failed';
+    const status = typeof result?.status === 'number' ? result.status : 500;
+    return jsonResponse({ error }, status);
+  }
+  if (result.commandId && result.commandId !== commandId) {
+    return jsonResponse({ error: 'client_key_conflict' }, 409);
   }
 
-  const receipt = kind === 'result' && commandId ? await ensureReceipt(agent, commandId) : null;
-  return jsonResponse({ ok: true, deduplicated: false, receipt: receipt?.receipt ?? null });
+  // A receipt is built only after the report transaction accepts the result.
+  // If storing the document fails, the accepted report remains and a later
+  // call can store the receipt without running the assignment again.
+  let receipt: unknown = null;
+  let receiptStored = false;
+  if (kind === 'result' && result.commandStatus === 'done') {
+    const stored = await ensureStoredReceipt(commandId, {
+      userId: agent.user_id,
+      agentId: agent.id,
+      agentName: agent.name,
+    });
+    receiptStored = Boolean(stored?.stored);
+    receipt = receiptStored ? stored?.receipt ?? null : null;
+  }
+  return jsonResponse({
+    ok: true,
+    deduplicated: Boolean(result.deduplicated),
+    receipt,
+    receiptStored,
+  });
 });

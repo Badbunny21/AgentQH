@@ -13,7 +13,12 @@ as $$
 begin
   insert into public.isolation_results (name, ok, detail)
   values (check_name, pass, coalesce(detail, ''))
-  on conflict (name) do update set ok = excluded.ok, detail = excluded.detail;
+  on conflict (name) do update
+  set ok = public.isolation_results.ok and excluded.ok,
+      detail = case
+        when not public.isolation_results.ok then public.isolation_results.detail
+        else excluded.detail
+      end;
 end;
 $$;
 

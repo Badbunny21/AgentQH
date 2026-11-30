@@ -22,6 +22,7 @@ export interface CommandRecord {
   result: string | null;
   createdAt: string;
   updatedAt: string;
+  cancelConfirmedAt?: string | null;
 }
 
 export interface ReportRecord {
