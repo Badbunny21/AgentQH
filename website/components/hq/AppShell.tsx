@@ -21,6 +21,7 @@ import {
   Users,
   Waypoints,
 } from 'lucide-react';
+import { authFailureMessage } from '@/lib/authErrors';
 import { createClient } from '@/lib/supabase/client';
 import type { WorkspaceRecord } from '@/lib/types';
 
@@ -71,6 +72,7 @@ export function AppShell({
   const params = useSearchParams();
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const workspace = params.get('workspace') ?? '';
 
   function chooseWorkspace(id: string) {
@@ -82,7 +84,17 @@ export function AppShell({
   }
 
   async function signOut() {
-    await createClient().auth.signOut();
+    setAuthError(null);
+    try {
+      const { error } = await createClient().auth.signOut();
+      if (error) {
+        setAuthError(authFailureMessage(error));
+        return;
+      }
+    } catch (caught) {
+      setAuthError(authFailureMessage(caught));
+      return;
+    }
     router.push('/login');
     router.refresh();
   }
@@ -139,6 +151,7 @@ export function AppShell({
           <Link href="/app/settings" className="user-chip">{email}</Link>
           <button className="icon-btn" type="button" aria-label="Sign out" onClick={signOut}><LogOut size={16} /></button>
         </header>
+        {authError ? <p className="form-error refresh-note" role="alert">{authError}</p> : null}
         <div className="content">{children}</div>
       </div>
     </div>

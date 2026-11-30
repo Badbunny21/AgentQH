@@ -213,7 +213,24 @@
 .menu-btn { display: none; }
 .stack-form, .filters { display: flex; flex-direction: column; gap: 10px; max-width: 560px; }
 .filters { flex-direction: row; align-items: center; margin-bottom: 12px; }
-.form-error { color: #f87171; }
+.form-error, .form-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.form-error {
+  color: #fecaca;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+.form-note {
+  color: #ecfccb;
+  background: rgba(163, 230, 53, 0.1);
+  border: 1px solid rgba(163, 230, 53, 0.4);
+}
+.workspace > .form-error { margin: 12px 22px 0; }
 .secret { padding: 12px; border-radius: 8px; background: var(--c0); border: 1px solid var(--border-strong); }
 .secret code { display: block; margin-top: 8px; word-break: break-all; color: var(--accent); }
 .refresh-note { margin-bottom: 12px; }

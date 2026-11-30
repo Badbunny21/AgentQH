@@ -23,7 +23,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const notice = reachability.message
     ?? (params.error === 'auth_unreachable'
       ? 'Your session could not be verified because the authentication service did not respond. Try signing in again.'
-      : undefined);
+      : params.error === 'confirm'
+        ? 'The email link could not be completed. It may have expired or already been used. Request a new confirmation or password reset, then open the new link.'
+        : undefined);
   return (
     <AuthForm
       mode="signin"
