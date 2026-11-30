@@ -268,6 +268,44 @@
 .receipt-tech { border-top: 1px solid var(--border); padding-top: 10px; }
 .receipt-tech summary { cursor: pointer; font-size: 14px; color: var(--text-dim); }
 .receipt-tech .receipt-rows { margin-top: 8px; }
+
+.controls-panel { display: flex; flex-direction: column; gap: 14px; }
+.controls-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.controls-kicker { margin: 0 0 4px; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }
+.controls-head h2, .controls-panel h3 { margin: 0; }
+.controls-note { margin: 0; color: var(--text-dim); font-size: 14px; }
+.controls-status { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.controls-status div { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,0.02); }
+.controls-status dt { margin: 0 0 6px; font-size: 12px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.08em; }
+.controls-status dd { margin: 0; font-size: 18px; font-weight: 600; }
+.controls-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.controls-grid article { padding: 12px; border: 1px solid var(--border); border-radius: 12px; }
+.controls-grid ul, .control-checks { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.controls-grid li, .control-checks li { font-size: 14px; }
+.control-checks li { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+.control-badge { display: inline-flex; align-items: center; padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+.control-pass, .control-badge.control-pass, dd.control-pass { color: var(--accent); }
+.control-fail, .control-badge.control-fail, dd.control-fail { color: #ff6b6b; }
+.control-unavailable, .control-badge.control-unavailable, dd.control-unavailable { color: #fbbf24; }
+.control-idle, .control-badge.control-idle { color: var(--text-dim); }
+.control-checks li.control-pass { border-color: rgba(163, 230, 53, 0.35); background: rgba(163, 230, 53, 0.06); }
+.control-checks li.control-fail { border-color: rgba(255, 107, 107, 0.45); background: rgba(255, 107, 107, 0.08); }
+.control-checks li.control-unavailable { border-color: rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.08); }
+.control-fixture { margin: 0; padding: 10px 12px; border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 10px; color: #fbbf24; font-size: 14px; }
+@media (max-width: 800px) {
+  .controls-status, .controls-grid { grid-template-columns: 1fr; }
+}
+
+.preview-controls {
+  width: min(100% - 40px, 920px);
+  margin: 48px auto 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+.preview-controls h1 { font-size: 40px; letter-spacing: -0.03em; }
+.preview-controls section { display: flex; flex-direction: column; gap: 16px; padding: 20px; border: 1px solid var(--border); border-radius: 18px; background: var(--c1); }
+.preview-receipt { padding: 16px; border-radius: 16px; border: 1px solid var(--border-strong); background: var(--c0); }
 @media (max-width: 560px) {
   .receipt-row { flex-direction: column; gap: 2px; }
   .receipt-row dd { text-align: left; }

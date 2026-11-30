@@ -2,10 +2,18 @@
 // Missing measurements stay unavailable. They are never stored as zero.
 
 import { redactUntrustedText, type EventSource, type FailureClass, type ReportKind } from './commandProtocol.ts';
+import {
+  assignmentRequestsDuplicateInvoiceControl,
+  evaluateDuplicateInvoice,
+  SYNTHETIC_INVOICE_ROWS,
+  type ControlResult,
+  type ValidationStatus,
+} from './controls/duplicateInvoice.ts';
 
 export const EVENT_SCHEMA_VERSION = 1;
 export const RECEIPT_SCHEMA_VERSION = 1;
 export const TELEMETRY_SCHEMA_VERSION = 1;
+export type { ControlResult, ValidationStatus };
 
 export interface ExecutionEvent {
   schemaVersion: 1;
@@ -84,6 +92,15 @@ export interface WorkReceipt {
     note: string;
   };
   humanReview: { status: 'not_requested' | 'pending' };
+  /**
+   * Business validation is separate from execution status.
+   * A completed assignment does not become a passed control by itself.
+   */
+  controls: {
+    status: ValidationStatus;
+    reviewRequired: boolean;
+    results: ControlResult[];
+  };
 }
 
 /** Runtime id the connector reports when no agent runtime is configured. */
@@ -373,6 +390,28 @@ export interface ReceiptInput {
   agent: { id: string; name?: string | null };
   reports: StoredReport[];
   recordedAt: string;
+  /** Optional override used by demonstration fixtures. Production paths leave this unset. */
+  controlOptions?: {
+    demonstrationFixture?: boolean;
+    agentResultOverride?: unknown;
+  };
+}
+
+function controlsForReceipt(input: ReceiptInput, resultText: string | null): WorkReceipt['controls'] {
+  if (!assignmentRequestsDuplicateInvoiceControl(input.command.command)) {
+    return { status: 'not_evaluated', reviewRequired: false, results: [] };
+  }
+  const agentResult = input.controlOptions?.agentResultOverride ?? resultText;
+  const result = evaluateDuplicateInvoice(agentResult, {
+    evaluatedAt: input.recordedAt,
+    sourceRows: SYNTHETIC_INVOICE_ROWS,
+    demonstrationFixture: input.controlOptions?.demonstrationFixture === true,
+  });
+  return {
+    status: result.status,
+    reviewRequired: result.reviewRequired,
+    results: [result],
+  };
 }
 
 export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: WorkReceipt } | { ok: false; error: string } {
@@ -404,7 +443,11 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
   const externalRunId = textOrNull(input.command.external_run_id ?? null, 200);
   const assignmentText = redactUntrustedText(input.command.command).slice(0, 4000);
   const humanReview = input.reports.some(report => report.kind === 'stop') ? 'pending' : 'not_requested';
+  const controls = controlsForReceipt(input, resultText);
   const receiptId = `wr_${input.command.id}`;
+  const controlLine = controls.results.length
+    ? `Business validation: ${controls.status}. Review required: ${controls.reviewRequired ? 'yes' : 'no'}.`
+    : 'Business validation: not evaluated.';
   const lines = [
     `AgentHQ work receipt ${receiptId}`,
     'Schema version: 1',
@@ -417,6 +460,8 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
     `Requested: ${requestedAt ?? 'unavailable'}`,
     `Started: ${startedAt ?? 'unavailable'}`,
     `Completed: ${completedAt ?? 'unavailable'}`,
+    `Execution status: completed`,
+    controlLine,
     `Result: ${resultText ?? 'unavailable'}`,
     usage.availability === 'measured'
       ? `Usage: measured input ${usage.inputTokens ?? 'unavailable'}, output ${usage.outputTokens ?? 'unavailable'}`
@@ -427,7 +472,7 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
     artifacts.length ? `Artifacts: ${artifacts.map(item => item.name).join(', ')}` : 'Artifacts: unavailable',
     `Events recorded: ${events.length}`,
     EVIDENCE_LINE[classification],
-    `Human review: ${humanReview === 'pending' ? 'pending' : 'not requested'}`,
+    `Human review: ${humanReview === 'pending' || controls.reviewRequired ? 'required' : 'not requested'}`,
   ];
   return {
     ok: true,
@@ -460,7 +505,8 @@ export function buildWorkReceipt(input: ReceiptInput): { ok: true; receipt: Work
           ? `This assignment contains development-emulator evidence and other runtime evidence. It is not exclusively a live runtime execution. ${EMULATOR_NOTE} ${PROVENANCE_NOTE}`
           : emulator ? `${EMULATOR_NOTE} ${PROVENANCE_NOTE}` : PROVENANCE_NOTE,
       },
-      humanReview: { status: humanReview },
+      humanReview: { status: humanReview === 'pending' || controls.reviewRequired ? 'pending' : 'not_requested' },
+      controls,
     },
   };
 }

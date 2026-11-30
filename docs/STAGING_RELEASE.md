@@ -10,7 +10,7 @@ The new connector sends a lease token on command reports. The current server ign
 2. Stop every old connector process. Confirm none is still running.
 3. Deploy the new connector with `AGENTHQ_RUNTIME_MODE` set explicitly. Keep the current edge functions in place while this connector starts. A successful startup line for Hermes says the runtime is reachable and authenticated. It must not mention the emulator unless that mode was requested.
 4. Confirm again that no old connector process remains.
-5. Deploy the edge functions, including `submit_agent_report`. Do not deploy them before the connectors have been replaced.
+5. Apply the database migrations, including `submit_agent_report` and `assignment_controls`. Deploy the edge functions after those migrations. Do not deploy them before the connectors have been replaced.
 6. Remove `website/.next`, then build the website with the exact origin `https://bdznqwdmwvbablnunhap.supabase.co` and the public key whose SHA-256 is the digest in `website/config/stagingPin.cjs`. Replace the synthetic local pin with the reviewed staging digest before this build. Do not put the key in the repository.
 7. Start the website with `next start` so the build stamp is checked. A copied static bundle, or a host that serves an old `.next` directory without `next start`, does not run that check. Do not publish a stamp whose `pinKind` is `synthetic-local-validation`.
 

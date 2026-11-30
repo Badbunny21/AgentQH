@@ -104,5 +104,24 @@ export async function ensureStoredReceipt(
       recorded_at: cost.recordedAt,
     },
   });
+
+  for (const control of built.receipt.controls.results) {
+    await rest('assignment_controls', {
+      method: 'POST',
+      prefer: 'resolution=ignore-duplicates,return=minimal',
+      body: {
+        command_id: commandId,
+        user_id: command.user_id,
+        agent_id: command.agent_id,
+        organization_id: command.organization_id ?? null,
+        control_id: control.controlId,
+        control_version: control.controlVersion,
+        status: control.status,
+        review_required: control.reviewRequired,
+        document: control,
+      },
+    });
+  }
+
   return { receipt: built.receipt, stored: true };
 }

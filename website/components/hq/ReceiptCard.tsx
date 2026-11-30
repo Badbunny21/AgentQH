@@ -1,4 +1,6 @@
+import { ControlsPanel } from '@/components/hq/ControlsPanel';
 import { formatCost, formatUsage } from '@/lib/receiptMetrics';
+import type { ControlResult, ValidationStatus } from '@/lib/controls/duplicateInvoice';
 
 type Doc = Record<string, unknown>;
 
@@ -59,6 +61,10 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
   const artifacts = obj(document.artifacts);
   const provenance = obj(document.provenance);
   const review = obj(document.humanReview);
+  const controls = obj(document.controls);
+  const controlResults = Array.isArray(controls.results) ? (controls.results as ControlResult[]) : [];
+  const control = controlResults[0] ?? null;
+  const validationStatus = (typeof controls.status === 'string' ? controls.status : control?.status ?? 'not_evaluated') as ValidationStatus;
   const events = Array.isArray(document.events) ? (document.events as unknown[]).map(obj) : [];
 
   const runtimeIds = Array.isArray(runtime.ids) ? runtime.ids.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : [];
@@ -82,13 +88,24 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
   const started = str(timing.startedAt);
   const completed = str(timing.completedAt);
   const items = Array.isArray(artifacts.items) ? (artifacts.items as unknown[]).map(obj).map(item => str(item.name)).filter((n): n is string => !!n) : [];
-  const reviewLabel = review.status === 'pending' ? 'Pending human review' : 'Not requested';
+  const reviewRequired = controls.reviewRequired === true || review.status === 'pending' || control?.reviewRequired === true;
+  const reviewLabel = reviewRequired ? 'Required' : 'Not requested';
   const resultText = result.available === true ? str(result.text) : null;
+  const validationLabel = validationStatus === 'passed'
+    ? 'Passed'
+    : validationStatus === 'failed'
+      ? 'Failed'
+      : validationStatus === 'unavailable'
+        ? 'Unavailable'
+        : 'Not evaluated';
 
   const rows: Array<[string, string]> = [
     ['Assigned by', assignedBy],
     ['Executing agent', str(agent.name) ?? 'Not reported'],
     ['Runtime', runtimeLabel],
+    ['Execution status', 'Completed'],
+    ['Validation status', validationLabel],
+    ['Review', reviewLabel],
     ['Requested', utc(str(timing.requestedAt))],
     ['Started', utc(started)],
     ['Completed', utc(completed)],
@@ -96,7 +113,6 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
     ['Token usage', formatUsage(usage)],
     ['Operating expense', formatCost(cost)],
     ['Artifacts', items.length ? items.join(', ') : 'None reported'],
-    ['Review status', reviewLabel],
   ];
 
   return (
@@ -124,6 +140,11 @@ export function ReceiptCard({ document, recordedAt, currentUserId }: { document:
         <h4>Result</h4>
         <p>{resultText ?? 'No result recorded.'}</p>
       </section>
+      {control ? (
+        <section className="receipt-section">
+          <ControlsPanel executionStatus="Completed" control={control} />
+        </section>
+      ) : null}
       <section className="receipt-section">
         <h4>Supporting records</h4>
         <ul className="receipt-list">

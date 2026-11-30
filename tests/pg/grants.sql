@@ -13,6 +13,10 @@ grant execute on function public.claim_pending_commands(uuid, integer, timestamp
 revoke all on function public.submit_agent_report(uuid, uuid, text, text, text, text, integer, jsonb, text, text, timestamptz, timestamptz, text, text, text) from public, anon, authenticated;
 grant execute on function public.submit_agent_report(uuid, uuid, text, text, text, text, integer, jsonb, text, text, timestamptz, timestamptz, text, text, text) to service_role;
 
+revoke all on table public.assignment_controls from public, anon;
+grant select on table public.assignment_controls to authenticated;
+grant all on table public.assignment_controls to service_role;
+
 revoke all on function public.agent_belongs_to_org(uuid, uuid) from public, anon;
 grant execute on function public.agent_belongs_to_org(uuid, uuid) to authenticated, service_role;
 

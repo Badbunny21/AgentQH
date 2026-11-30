@@ -2,11 +2,13 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AutoRefresh } from '@/components/hq/AutoRefresh';
 import { CancelStatus } from '@/components/hq/CancelStatus';
+import { ControlsPanel } from '@/components/hq/ControlsPanel';
 import { CancelForm } from '@/components/hq/Forms';
 import { ReceiptCard } from '@/components/hq/ReceiptCard';
 import { CommandStatus, ErrorNote, PageHeader } from '@/components/hq/ui';
 import { OPEN_COMMAND_STATUSES, formatWhen, runtimeUsage, taskBoardLabel } from '@/lib/ops';
 import { currentUserId, loadCommand, loadReceipt, loadReports, loadRoster, loadTask } from '@/lib/queries';
+import type { ControlResult } from '@/lib/controls/duplicateInvoice';
 
 export default async function TaskDetailPage({ params }: { params: Promise<{ taskId: string }> }) {
   const { taskId } = await params;
@@ -29,6 +31,20 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ tas
           <h2>Result</h2>
           <p>{command.data.result || 'No result recorded.'}</p>
         </section>
+        {(() => {
+          const document = receipt.ok && receipt.data ? receipt.data.document as Record<string, unknown> : null;
+          const controls = document && typeof document.controls === 'object' && document.controls ? document.controls as Record<string, unknown> : null;
+          const results = controls && Array.isArray(controls.results) ? controls.results as ControlResult[] : [];
+          if (!results[0]) return null;
+          return (
+            <section className="panel">
+              <ControlsPanel
+                executionStatus={command.data.status === 'done' ? 'Completed' : command.data.status}
+                control={results[0]}
+              />
+            </section>
+          );
+        })()}
         <section className="panel">
           {!receipt.ok ? <ErrorNote message={receipt.error} /> : !receipt.data ? <><h2>Work receipt</h2><p className="muted">No receipt recorded yet. A receipt is stored only when a result is reported.</p></> : (
             <ReceiptCard document={receipt.data.document} recordedAt={receipt.data.recordedAt} currentUserId={userId} />
