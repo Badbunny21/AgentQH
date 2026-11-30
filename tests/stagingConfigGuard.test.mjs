@@ -28,15 +28,26 @@ const approvedEnv = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: SYNTHETIC,
 };
 
-test('the trusted pin matches the synthetic local key and not a hash supplied beside it', () => {
-  assert.equal(pin.anonKeySha256, fp(SYNTHETIC));
+const REVIEWED_STAGING_PIN = '15d7c6ec109d878cf7483a5a848ec87a6a3c19924bed65bb3797390ea14bda8c';
+
+test('the trusted pin is the reviewed staging publishable key', () => {
+  assert.equal(pin.pinKind, 'reviewed-staging');
+  assert.equal(pin.projectRef, STAGING_PROJECT_REF);
   assert.equal(pin.origin, STAGING_URL);
-  const v = checkWebBuildConfig({
+  assert.equal(pin.anonKeySha256, REVIEWED_STAGING_PIN);
+  assert.notEqual(pin.anonKeySha256, fp(SYNTHETIC));
+  const refused = checkWebBuildConfig({
+    ...approvedEnv,
+    AGENTHQ_WEB_APPROVED_KEY_SHA256: fp(SYNTHETIC),
+  }, build);
+  assert.equal(refused.ok, false);
+  const syntheticPin = { ...pin, anonKeySha256: fp(SYNTHETIC), pinKind: 'synthetic-local-validation' };
+  const local = checkWebBuildConfig({
     ...approvedEnv,
     AGENTHQ_WEB_APPROVED_KEY_SHA256: fp('sb_publishable_someotherprojectkey'),
-  }, build);
-  assert.equal(v.ok, true, v.errors.join('; '));
-  assert.equal(v.url, STAGING_URL);
+  }, { ...build, trustedPin: syntheticPin });
+  assert.equal(local.ok, true, local.errors.join('; '));
+  assert.equal(local.url, STAGING_URL);
 });
 
 test('a hash of the supplied key does not approve that key', () => {

@@ -36,7 +36,7 @@ A successful Hermes startup line says the runtime is reachable and authenticated
 
 ## Staging registration order
 
-1. Replace the synthetic website pin with the reviewed staging digest before any website rebuild.
+1. Keep the website build on the reviewed staging pin in `website/config/stagingPin.cjs`. Do not replace it with a hash taken from the same build command.
 2. Drain old connectors, deploy the new connector first while current edge functions still run, then deploy edge functions and the `submit_agent_report` migration. See `docs/STAGING_RELEASE.md`.
 3. Register or select the staging agent in the signed-in app and create a fresh agent key.
 4. Start only the new connector with the variables above.

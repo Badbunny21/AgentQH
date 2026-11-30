@@ -71,7 +71,7 @@ npm run dev
 npm run build
 ```
 
-For a production build, run `npm run build` in `website` with `AGENTHQ_WEB_TARGET=staging`, `NEXT_PUBLIC_SUPABASE_URL` set to exactly `https://bdznqwdmwvbablnunhap.supabase.co`, and the public key approved by `website/config/stagingPin.cjs`. The checked-in pin is a synthetic local value. Replace it with the reviewed staging digest before a real staging build, and do not commit the key. `next start` checks the stamp written by that build. Copying `.next` onto a static host does not run the check. The local public homepage is `website/app/(marketing)/page.tsx`. The live Vercel project that currently serves `https://agent-qh.vercel.app` is a separate deployment of `landing/` and is not updated by a local website build. Confirm the deployment source before publishing. Do not deploy from this repository automatically.
+For a production build, run `npm run build` in `website` with `AGENTHQ_WEB_TARGET=staging`, `NEXT_PUBLIC_SUPABASE_URL` set to exactly `https://bdznqwdmwvbablnunhap.supabase.co`, and the public key approved by `website/config/stagingPin.cjs`. The checked-in pin is the reviewed staging publishable-key digest. Do not commit the key. `next start` checks the stamp written by that build. Copying `.next` onto a static host does not run the check. The local public homepage is `website/app/(marketing)/page.tsx`. The live Vercel project that currently serves `https://agent-qh.vercel.app` is a separate deployment of `landing/` and is not updated by a local website build. Confirm the deployment source before publishing. Do not deploy from this repository automatically.
 
 ### Desktop headquarters
 
